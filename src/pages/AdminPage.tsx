@@ -2,6 +2,8 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { useQuote } from '../context/QuoteContext';
 import { CATEGORIES } from '../data/products';
 import { Product, QuoteStatus, WholesaleApplication } from '../types';
+import { verifyAdminAccess, getPaginatedProducts } from '../lib/supabase';
+import { Pagination } from '../components/Pagination';
 import { 
   Package, 
   FileText, 
@@ -15,25 +17,31 @@ import {
   Eye, 
   ExternalLink, 
   Check, 
-  Image as ImageIcon,
-  DollarSign,
-  ArrowUpRight,
-  Filter,
-  RefreshCw,
-  Building2,
-  FileCheck,
-  XCircle,
-  HelpCircle,
-  ChevronRight,
-  Upload,
-  Download,
-  FileSpreadsheet,
-  FolderArchive,
-  Truck,
-  Trash2,
-  X,
-  Copy,
-  Layers
+  Image as ImageIcon, 
+  DollarSign, 
+  ArrowUpRight, 
+  Filter, 
+  RefreshCw, 
+  Building2, 
+  FileCheck, 
+  XCircle, 
+  HelpCircle, 
+  ChevronRight, 
+  Upload, 
+  Download, 
+  FileSpreadsheet, 
+  FolderArchive, 
+  Truck, 
+  Trash2, 
+  X, 
+  Copy, 
+  Layers, 
+  ShieldCheck, 
+  Shield, 
+  UserCheck,
+  ShieldAlert,
+  Lock,
+  Loader2
 } from 'lucide-react';
 
 export const AdminPage: React.FC = () => {
@@ -42,17 +50,166 @@ export const AdminPage: React.FC = () => {
     wholesaleApplications, 
     showToast,
     navigateTo,
-    products
+    products,
+    refreshProducts,
+    currentUser
   } = useQuote();
 
-  const [activeTab, setActiveTab] = useState<'products' | 'quotes' | 'applications' | 'images'>('products');
+  // Admin Access Verification against Supabase
+  const [authChecking, setAuthChecking] = useState(true);
+  const [isAuthorizedAdmin, setIsAuthorizedAdmin] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
 
-  // Products State
+  useEffect(() => {
+    let isMounted = true;
+    const checkAdmin = async () => {
+      setAuthChecking(true);
+      if (!currentUser) {
+        if (isMounted) {
+          setIsAuthorizedAdmin(false);
+          setAuthError('You must sign in with an authorized Administrator account to access operations.');
+          setAuthChecking(false);
+        }
+        return;
+      }
+
+      // Query Supabase directly
+      const res = await verifyAdminAccess(currentUser.email || currentUser.id);
+      if (isMounted) {
+        setIsAuthorizedAdmin(res.isAdmin);
+        if (!res.isAdmin) {
+          setAuthError(res.error || 'Your account does not have administrator privileges in Supabase (is_admin = true or role = admin required).');
+        }
+        setAuthChecking(false);
+      }
+    };
+
+    checkAdmin();
+    return () => { isMounted = false; };
+  }, [currentUser]);
+
+  const [activeTab, setActiveTab] = useState<'products' | 'quotes' | 'applications' | 'images' | 'users'>('products');
+
+  // Users Management State
+  const [usersList, setUsersList] = useState<any[]>([]);
+  const [isUsersLoading, setIsUsersLoading] = useState(false);
+  const [userRoleUpdating, setUserRoleUpdating] = useState<string | null>(null);
+
+  const fetchUsers = async () => {
+    setIsUsersLoading(true);
+    try {
+      const res = await fetch('/api/admin/users');
+      const data = await res.json();
+      if (data.users) setUsersList(data.users);
+    } catch (e) {
+      console.error('Failed to fetch users:', e);
+    } finally {
+      setIsUsersLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeTab === 'users') {
+      fetchUsers();
+    }
+  }, [activeTab]);
+
+  const handleSetUserRole = async (userId: string, newRole: string) => {
+    setUserRoleUpdating(userId);
+    try {
+      const res = await fetch('/api/admin/set-role', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ userId, role: newRole }),
+      });
+      const data = await res.json();
+      if (data.success) {
+        showToast(`User role updated to ${newRole}`, 'success');
+        fetchUsers();
+      } else {
+        showToast(data.error || 'Failed to update role', 'warning');
+      }
+    } catch (err: any) {
+      showToast(err.message, 'warning');
+    } finally {
+      setUserRoleUpdating(null);
+    }
+  };
+
+  const handleClearDemoProducts = async () => {
+    if (!window.confirm('Remove initial 20 sample products from Supabase? This will clear the catalog so you can import your 4,000 real products.')) return;
+    try {
+      const res = await fetch('/api/admin/clear-demo-products', { method: 'POST' });
+      const data = await res.json();
+      if (data.success) {
+        showToast(`Removed ${data.deletedCount} initial demo products! Catalog is clean.`, 'success');
+        refreshProducts();
+      } else {
+        showToast(data.error || 'Failed to clear products', 'warning');
+      }
+    } catch (err: any) {
+      showToast(err.message, 'warning');
+    }
+  };
+
+  const handleClearAllProducts = async () => {
+    if (!window.confirm('WARNING: Are you sure you want to delete ALL products currently in Supabase?')) return;
+    try {
+      const res = await fetch('/api/admin/clear-all-products', { method: 'POST' });
+      const data = await res.json();
+      if (data.success) {
+        showToast(`All products deleted from Supabase. Ready for fresh import!`, 'success');
+        refreshProducts();
+      } else {
+        showToast(data.error || 'Failed to clear products', 'warning');
+      }
+    } catch (err: any) {
+      showToast(err.message, 'warning');
+    }
+  };
+
+  // Products State & Server-Side Pagination
   const [productsList, setProductsList] = useState<Product[]>(products);
   const [productSearch, setProductSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('All Categories');
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
   const [isAddProductOpen, setIsAddProductOpen] = useState(false);
+
+  // Server-Side Paginated Products State for Admin
+  const [adminProductPage, setAdminProductPage] = useState<number>(1);
+  const [adminProductPageSize, setAdminProductPageSize] = useState<number>(25);
+  const [adminProducts, setAdminProducts] = useState<Product[]>([]);
+  const [adminTotalCount, setAdminTotalCount] = useState<number>(0);
+  const [adminTotalPages, setAdminTotalPages] = useState<number>(1);
+  const [isAdminProductsLoading, setIsAdminProductsLoading] = useState<boolean>(false);
+
+  const fetchAdminProducts = async () => {
+    setIsAdminProductsLoading(true);
+    try {
+      const res = await getPaginatedProducts({
+        category: categoryFilter,
+        search: productSearch,
+        page: adminProductPage,
+        limit: adminProductPageSize,
+        includeUnpublished: true,
+      });
+      setAdminProducts(res.data);
+      setAdminTotalCount(res.total);
+      setAdminTotalPages(res.totalPages);
+    } catch (err) {
+      console.error('Failed to load admin products:', err);
+    } finally {
+      setIsAdminProductsLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    fetchAdminProducts();
+  }, [categoryFilter, productSearch, adminProductPage, adminProductPageSize]);
+
+  useEffect(() => {
+    setAdminProductPage(1);
+  }, [categoryFilter, productSearch]);
 
   useEffect(() => {
     setProductsList(products);
@@ -96,7 +253,7 @@ export const AdminPage: React.FC = () => {
   // Wholesale Applications State
   const [selectedAppDetail, setSelectedAppDetail] = useState<WholesaleApplication | null>(null);
 
-  // Filtered Products
+  // Filtered Products (fallback for matching tools)
   const filteredProducts = useMemo(() => {
     return productsList.filter(p => {
       const matchCat = categoryFilter === 'All Categories' || p.category === categoryFilter;
@@ -114,11 +271,26 @@ export const AdminPage: React.FC = () => {
     return submittedQuotes.filter(q => q.status === quoteStatusFilter);
   }, [submittedQuotes, quoteStatusFilter]);
 
-  // Update Product Price / Stock Inline
-  const handleUpdateProduct = (updated: Product) => {
-    setProductsList(prev => prev.map(p => p.id === updated.id ? updated : p));
+  // Update Product Price / Stock Inline (Supabase + Local State)
+  const handleUpdateProduct = async (updated: Product) => {
+    try {
+      const res = await fetch('/api/admin/product/save', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ product: updated }),
+      });
+      const data = await res.json();
+      if (data.success) {
+        showToast(`Updated ${updated.sku} successfully in Supabase`, 'success');
+      } else {
+        showToast(`Updated ${updated.sku} locally`, 'info');
+      }
+    } catch (err: any) {
+      showToast(`Updated ${updated.sku} locally`, 'info');
+    }
     setEditingProduct(null);
-    showToast(`Updated ${updated.sku} successfully`, 'success');
+    fetchAdminProducts();
+    refreshProducts();
   };
 
   // Auto-Match Extracted Excel Images (supports multiple photos per product row)
@@ -462,8 +634,8 @@ export const AdminPage: React.FC = () => {
     setTimeout(() => setCopiedImageSql(false), 2500);
   };
 
-  // Add Product Handler
-  const handleAddProduct = (e: React.FormEvent) => {
+  // Add Product Handler (Supabase + Local State)
+  const handleAddProduct = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newProductForm.sku || !newProductForm.name) {
       showToast('Please enter both Model SKU and Item Name', 'warning');
@@ -474,32 +646,48 @@ export const AdminPage: React.FC = () => {
       id: `prod-user-${Date.now()}`,
       sku: newProductForm.sku.toUpperCase(),
       name: newProductForm.name,
-      brand: newProductForm.brand,
+      brand: newProductForm.brand || 'TOTAL',
       category: newProductForm.category,
       subcategory: newProductForm.category,
       retailPrice: Number(newProductForm.retailPrice),
-      wholesalePrice: Number(newProductForm.wholesalePrice),
+      wholesalePrice: Number(newProductForm.wholesalePrice || Math.round(newProductForm.retailPrice * 0.85)),
       wholesaleTiers: [
-        { minQty: newProductForm.wholesaleMoq, pricePerUnit: Number(newProductForm.wholesalePrice), discountPct: 15 },
+        { minQty: newProductForm.wholesaleMoq, pricePerUnit: Number(newProductForm.wholesalePrice || Math.round(newProductForm.retailPrice * 0.85)), discountPct: 15 },
       ],
       wholesaleMoq: Number(newProductForm.wholesaleMoq),
       inventoryCount: Number(newProductForm.inventoryCount),
       stockStatus: newProductForm.stockStatus,
       depotLocation: 'Main Depot',
       image: newProductForm.image,
-      galleryImages: [newProductForm.image],
+      galleryImages: newProductForm.image ? [newProductForm.image] : [],
       shortDescription: newProductForm.shortDescription || newProductForm.name,
       fullDescription: newProductForm.shortDescription || newProductForm.name,
       keyFeatures: ['Heavy-Duty Commercial Grade', 'Direct Factory Warranty'],
       specs: [
         { label: 'Model', value: newProductForm.sku },
-        { label: 'Brand', value: newProductForm.brand },
+        { label: 'Brand', value: newProductForm.brand || 'TOTAL' },
       ],
       certifications: ['CE', 'ISO 9001'],
       warranty: '1-Year Commercial Warranty',
       leadTimeDays: 1,
       weightKg: 10,
     };
+
+    try {
+      const res = await fetch('/api/admin/product/save', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ product: created }),
+      });
+      const data = await res.json();
+      if (data.success) {
+        showToast(`Added ${created.sku} to Supabase catalog!`, 'success');
+      } else {
+        showToast(`Added ${created.sku} locally`, 'info');
+      }
+    } catch (err: any) {
+      showToast(`Added ${created.sku} locally`, 'info');
+    }
 
     setProductsList(prev => [created, ...prev]);
     setIsAddProductOpen(false);
@@ -516,8 +704,88 @@ export const AdminPage: React.FC = () => {
       image: '',
       shortDescription: '',
     });
-    showToast(`Added ${created.sku} to live catalog`, 'success');
+    fetchAdminProducts();
+    refreshProducts();
   };
+
+  if (authChecking) {
+    return (
+      <div className="w-full min-h-[60vh] flex flex-col items-center justify-center py-20 px-4 text-center space-y-4">
+        <div className="w-12 h-12 rounded-2xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-center text-amber-600 shadow-sm animate-pulse">
+          <Loader2 className="w-6 h-6 animate-spin" />
+        </div>
+        <div className="space-y-1">
+          <h2 className="text-base font-bold text-slate-900">Verifying Administrator Privileges</h2>
+          <p className="text-xs text-slate-500 max-w-sm">
+            Querying Supabase database to verify authorized administrator status...
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!isAuthorizedAdmin) {
+    return (
+      <div className="w-full min-h-[70vh] flex flex-col items-center justify-center py-16 px-4">
+        <div className="max-w-md w-full bg-white rounded-2xl border border-rose-200/90 shadow-xl p-6 sm:p-8 space-y-6 text-center animate-fadeIn">
+          <div className="w-16 h-16 rounded-2xl bg-rose-50 border border-rose-200 flex items-center justify-center mx-auto text-rose-600 shadow-sm">
+            <ShieldAlert className="w-8 h-8 text-rose-600" />
+          </div>
+
+          <div className="space-y-2">
+            <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-rose-100 text-rose-800 border border-rose-200">
+              Access Restricted
+            </span>
+            <h1 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight">
+              Administrator Privileges Required
+            </h1>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              {authError || 'Access to the operations dashboard is strictly restricted. Only users with is_admin = true or role = admin in Supabase are permitted.'}
+            </p>
+          </div>
+
+          {/* Account Details Box */}
+          <div className="bg-slate-50 rounded-xl p-4 border border-slate-200 text-left space-y-2 text-xs">
+            <div className="flex items-center justify-between text-slate-500">
+              <span>Current Account:</span>
+              <strong className="text-slate-900 font-mono text-[11px]">{currentUser?.email || 'Not Signed In'}</strong>
+            </div>
+            <div className="flex items-center justify-between text-slate-500">
+              <span>Assigned Role:</span>
+              <span className="px-2 py-0.5 rounded bg-slate-200 text-slate-800 font-semibold text-[10px] uppercase">
+                {currentUser?.role || 'None'}
+              </span>
+            </div>
+            <div className="flex items-center justify-between text-slate-500">
+              <span>Admin Verified:</span>
+              <span className="font-bold text-rose-600 text-[11px]">Denied (is_admin = false)</span>
+            </div>
+          </div>
+
+          {/* Action Buttons */}
+          <div className="flex flex-col sm:flex-row gap-2.5 pt-2">
+            <button
+              onClick={() => navigateTo('login')}
+              className="flex-1 py-2.5 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition-colors shadow-sm flex items-center justify-center gap-2 cursor-pointer"
+            >
+              <Lock className="w-3.5 h-3.5" />
+              <span>Sign In as Admin</span>
+            </button>
+            <button
+              onClick={() => navigateTo('catalog')}
+              className="flex-1 py-2.5 px-4 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold transition-colors border border-slate-200 cursor-pointer"
+            >
+              Return to Storefront
+            </button>
+          </div>
+
+          <div className="pt-2 border-t border-slate-100 text-[11px] text-slate-400">
+            Note: Administrators must be registered in your Supabase project with <code className="text-slate-600 font-mono bg-slate-100 px-1 py-0.5 rounded">is_admin: true</code> or <code className="text-slate-600 font-mono bg-slate-100 px-1 py-0.5 rounded">role: 'admin'</code>.
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="w-full bg-slate-50 min-h-screen pb-24 pt-4 sm:pt-6">
@@ -543,12 +811,27 @@ export const AdminPage: React.FC = () => {
             </p>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              onClick={handleClearDemoProducts}
+              className="px-3 py-2 text-xs font-semibold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-lg transition-colors flex items-center gap-1.5 shadow-2xs"
+              title="Delete the initial 20 sample products from Supabase"
+            >
+              <Trash2 className="w-3.5 h-3.5 text-rose-600" />
+              <span>Clear Demo Products</span>
+            </button>
+            <button
+              onClick={() => setIsCsvModalOpen(true)}
+              className="px-3.5 py-2 text-xs font-semibold text-slate-800 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors flex items-center gap-1.5 shadow-2xs"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5 text-amber-600" />
+              <span>Import 4,000 Items</span>
+            </button>
             <button
               onClick={() => navigateTo('catalog')}
               className="px-3.5 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded-lg transition-colors flex items-center gap-1.5 shadow-2xs"
             >
-              <span>Back to Storefront</span>
+              <span>Storefront</span>
               <ArrowUpRight className="w-3.5 h-3.5 text-slate-400" />
             </button>
             <button
@@ -569,7 +852,7 @@ export const AdminPage: React.FC = () => {
               <Package className="w-4 h-4 text-amber-500" />
             </div>
             <div className="text-2xl font-black text-slate-900">{productsList.length}</div>
-            <div className="text-[11px] text-slate-500 mt-0.5">20 spreadsheet items active</div>
+            <div className="text-[11px] text-slate-500 mt-0.5">Live database catalog</div>
           </div>
 
           <div className="bg-white p-4 rounded-xl border border-slate-200/80 shadow-2xs">
@@ -594,11 +877,11 @@ export const AdminPage: React.FC = () => {
 
           <div className="bg-white p-4 rounded-xl border border-slate-200/80 shadow-2xs">
             <div className="flex items-center justify-between text-slate-500 mb-1">
-              <span className="text-xs font-medium">Depot Logistics</span>
-              <Truck className="w-4 h-4 text-amber-500" />
+              <span className="text-xs font-medium">Platform Roles</span>
+              <ShieldCheck className="w-4 h-4 text-purple-500" />
             </div>
-            <div className="text-2xl font-black text-slate-900">Active</div>
-            <div className="text-[11px] text-slate-500 mt-0.5">Central Bays operational</div>
+            <div className="text-2xl font-black text-slate-900">{usersList.length || '1'}</div>
+            <div className="text-[11px] text-slate-500 mt-0.5">Registered accounts</div>
           </div>
         </div>
 
@@ -613,7 +896,7 @@ export const AdminPage: React.FC = () => {
             }`}
           >
             <Package className="w-4 h-4" />
-            <span>Master Catalog & Pricing ({productsList.length})</span>
+            <span>Master Catalog ({productsList.length})</span>
           </button>
 
           <button
@@ -649,7 +932,19 @@ export const AdminPage: React.FC = () => {
             }`}
           >
             <ImageIcon className="w-4 h-4" />
-            <span>Product Media & Image Matcher ({Object.keys(matchedImages).length}/{productsList.length})</span>
+            <span>Image Matcher ({Object.keys(matchedImages).length}/{productsList.length})</span>
+          </button>
+
+          <button
+            onClick={() => setActiveTab('users')}
+            className={`px-4 py-2.5 text-xs font-bold border-b-2 transition-colors whitespace-nowrap flex items-center gap-2 ${
+              activeTab === 'users'
+                ? 'border-amber-500 text-amber-900 bg-amber-50/50'
+                : 'border-transparent text-slate-600 hover:text-slate-900 hover:border-slate-300'
+            }`}
+          >
+            <ShieldCheck className="w-4 h-4" />
+            <span>Users & Admins</span>
           </button>
         </div>
 
@@ -682,8 +977,15 @@ export const AdminPage: React.FC = () => {
                   ))}
                 </select>
 
-                <div className="text-xs text-slate-500 pl-2">
-                  Showing <span className="font-bold text-slate-800">{filteredProducts.length}</span> items
+                <div className="text-xs text-slate-500 pl-2 flex items-center gap-1.5">
+                  <span>
+                    Showing <strong className="text-slate-900 font-bold">{adminTotalCount > 0 ? (adminProductPage - 1) * adminProductPageSize + 1 : 0}</strong>–
+                    <strong className="text-slate-900 font-bold">{Math.min(adminProductPage * adminProductPageSize, adminTotalCount)}</strong> of{' '}
+                    <strong className="text-slate-900 font-bold">{adminTotalCount.toLocaleString()}</strong> items
+                  </span>
+                  {isAdminProductsLoading && (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-600" />
+                  )}
                 </div>
               </div>
             </div>
@@ -704,80 +1006,113 @@ export const AdminPage: React.FC = () => {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {filteredProducts.map((prod) => (
-                      <tr key={prod.id} className="hover:bg-slate-50/60 transition-colors">
-                        
-                        {/* Picture & Name */}
-                        <td className="py-3 px-4">
-                          <div className="flex items-center gap-3">
-                            <div className="w-10 h-10 rounded-lg bg-slate-100 border border-slate-200 shrink-0 overflow-hidden">
-                              <img src={prod.image} alt={prod.name} className="w-full h-full object-cover" />
-                            </div>
-                            <div className="min-w-0 max-w-xs">
-                              <div className="font-bold text-slate-900 truncate" title={prod.name}>
-                                {prod.name}
-                              </div>
-                              <div className="text-[11px] text-slate-500">
-                                {prod.brand} • {prod.depotLocation}
-                              </div>
-                            </div>
-                          </div>
+                    {isAdminProductsLoading && adminProducts.length === 0 ? (
+                      <tr>
+                        <td colSpan={7} className="py-12 text-center text-slate-500 space-y-2">
+                          <Loader2 className="w-6 h-6 animate-spin text-amber-500 mx-auto" />
+                          <p className="text-xs font-semibold">Loading products from Supabase...</p>
                         </td>
-
-                        {/* Model */}
-                        <td className="py-3 px-4 font-mono font-semibold text-slate-700">
-                          {prod.sku}
-                        </td>
-
-                        {/* Category */}
-                        <td className="py-3 px-4 text-slate-600">
-                          <span className="inline-block px-2 py-0.5 rounded text-[10px] font-medium bg-slate-100 text-slate-700">
-                            {prod.category}
-                          </span>
-                        </td>
-
-                        {/* Retail Price */}
-                        <td className="py-3 px-4 text-right font-bold text-slate-900">
-                          GH₵ {prod.retailPrice.toLocaleString('en-US', { minimumFractionDigits: 2 })}
-                        </td>
-
-                        {/* Wholesale Price */}
-                        <td className="py-3 px-4 text-right font-bold text-amber-800">
-                          GH₵ {prod.wholesalePrice.toLocaleString('en-US', { minimumFractionDigits: 2 })}
-                          <span className="block text-[10px] text-slate-500 font-normal">
-                            MOQ: {prod.wholesaleMoq}
-                          </span>
-                        </td>
-
-                        {/* Stock Status */}
-                        <td className="py-3 px-4 text-center">
-                          <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                            prod.stockStatus === 'in-stock'
-                              ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                              : 'bg-amber-50 text-amber-700 border border-amber-200'
-                          }`}>
-                            {prod.stockStatus === 'in-stock' ? 'In Stock' : 'Lead Time'}
-                          </span>
-                          <span className="block text-[10px] text-slate-500 mt-0.5">
-                            {prod.inventoryCount} units
-                          </span>
-                        </td>
-
-                        {/* Actions */}
-                        <td className="py-3 px-4 text-right">
-                          <button
-                            onClick={() => setEditingProduct(prod)}
-                            className="px-2.5 py-1.5 rounded-md text-[11px] font-semibold text-slate-700 hover:text-amber-700 hover:bg-amber-50 border border-slate-200 transition-colors inline-flex items-center gap-1"
-                          >
-                            <Edit3 className="w-3 h-3" />
-                            <span>Edit Price</span>
-                          </button>
-                        </td>
-
                       </tr>
-                    ))}
+                    ) : adminProducts.length === 0 ? (
+                      <tr>
+                        <td colSpan={7} className="py-10 text-center text-slate-500">
+                          <p className="font-semibold text-slate-700">No products found matching filters.</p>
+                          <p className="text-[11px] text-slate-400 mt-1">Try resetting search or category filters.</p>
+                        </td>
+                      </tr>
+                    ) : (
+                      adminProducts.map((prod) => (
+                        <tr key={prod.id} className="hover:bg-slate-50/60 transition-colors">
+                          
+                          {/* Picture & Name */}
+                          <td className="py-3 px-4">
+                            <div className="flex items-center gap-3">
+                              <div className="w-10 h-10 rounded-lg bg-slate-100 border border-slate-200 shrink-0 overflow-hidden">
+                                <img src={prod.image} alt={prod.name} className="w-full h-full object-cover" />
+                              </div>
+                              <div className="min-w-0 max-w-xs">
+                                <div className="font-bold text-slate-900 truncate" title={prod.name}>
+                                  {prod.name}
+                                </div>
+                                <div className="text-[11px] text-slate-500">
+                                  {prod.brand} • {prod.depotLocation}
+                                </div>
+                              </div>
+                            </div>
+                          </td>
+
+                          {/* Model */}
+                          <td className="py-3 px-4 font-mono font-semibold text-slate-700">
+                            {prod.sku}
+                          </td>
+
+                          {/* Category */}
+                          <td className="py-3 px-4 text-slate-600">
+                            <span className="inline-block px-2 py-0.5 rounded text-[10px] font-medium bg-slate-100 text-slate-700">
+                              {prod.category}
+                            </span>
+                          </td>
+
+                          {/* Retail Price */}
+                          <td className="py-3 px-4 text-right font-bold text-slate-900">
+                            GH₵ {prod.retailPrice.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                          </td>
+
+                          {/* Wholesale Price */}
+                          <td className="py-3 px-4 text-right font-bold text-amber-800">
+                            GH₵ {prod.wholesalePrice.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                            <span className="block text-[10px] text-slate-500 font-normal">
+                              MOQ: {prod.wholesaleMoq}
+                            </span>
+                          </td>
+
+                          {/* Stock Status */}
+                          <td className="py-3 px-4 text-center">
+                            <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                              prod.stockStatus === 'in-stock'
+                                ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                : 'bg-amber-50 text-amber-700 border border-amber-200'
+                            }`}>
+                              {prod.stockStatus === 'in-stock' ? 'In Stock' : 'Lead Time'}
+                            </span>
+                            <span className="block text-[10px] text-slate-500 mt-0.5">
+                              {prod.inventoryCount} units
+                            </span>
+                          </td>
+
+                          {/* Actions */}
+                          <td className="py-3 px-4 text-right">
+                            <button
+                              onClick={() => setEditingProduct(prod)}
+                              className="px-2.5 py-1.5 rounded-md text-[11px] font-semibold text-slate-700 hover:text-amber-700 hover:bg-amber-50 border border-slate-200 transition-colors inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Edit3 className="w-3 h-3" />
+                              <span>Edit Price</span>
+                            </button>
+                          </td>
+
+                        </tr>
+                      ))
+                    )}
                   </tbody>
                 </table>
+              </div>
+
+              {/* Server-Side Pagination Bar */}
+              <div className="bg-slate-50/50">
+                <Pagination
+                  currentPage={adminProductPage}
+                  totalPages={adminTotalPages}
+                  totalItems={adminTotalCount}
+                  itemsPerPage={adminProductPageSize}
+                  onPageChange={(p) => setAdminProductPage(p)}
+                  onPageSizeChange={(s) => {
+                    setAdminProductPageSize(s);
+                    setAdminProductPage(1);
+                  }}
+                  pageSizeOptions={[25, 50, 100, 200]}
+                  isLoading={isAdminProductsLoading}
+                />
               </div>
             </div>
           </div>
@@ -1443,6 +1778,143 @@ export const AdminPage: React.FC = () => {
               </p>
             </div>
 
+          </div>
+        )}
+
+        {/* TAB 5: PLATFORM USERS & ADMIN PERMISSIONS */}
+        {activeTab === 'users' && (
+          <div className="space-y-4">
+            <div className="bg-white p-5 rounded-xl border border-slate-200/90 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div>
+                <div className="flex items-center gap-2">
+                  <ShieldCheck className="w-5 h-5 text-amber-600" />
+                  <h2 className="text-base font-bold text-slate-900">User Role & Administrator Management</h2>
+                </div>
+                <p className="text-xs text-slate-500 mt-1">
+                  Manage registered platform users and assign Administrator or Wholesale Contractor roles directly through Supabase service role privileges.
+                </p>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={fetchUsers}
+                  disabled={isUsersLoading}
+                  className="px-3 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors flex items-center gap-1.5 cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isUsersLoading ? 'animate-spin' : ''}`} />
+                  <span>Refresh Users</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Users Table */}
+            <div className="bg-white border border-slate-200/90 rounded-xl shadow-2xs overflow-hidden">
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-50/80 border-b border-slate-200 text-slate-600 font-bold uppercase tracking-wider text-[10px]">
+                    <tr>
+                      <th className="py-3 px-4">User Details</th>
+                      <th className="py-3 px-4">Email</th>
+                      <th className="py-3 px-4">Current Role</th>
+                      <th className="py-3 px-4">Wholesale Verified</th>
+                      <th className="py-3 px-4 text-right">Assign Role (Supabase Service Role)</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {usersList.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className="py-8 text-center text-slate-500 text-xs">
+                          {isUsersLoading ? 'Loading users from Supabase...' : 'No users found.'}
+                        </td>
+                      </tr>
+                    ) : (
+                      usersList.map((u) => {
+                        const isUpdating = userRoleUpdating === u.id;
+                        return (
+                          <tr key={u.id} className="hover:bg-slate-50/60 transition-colors">
+                            <td className="py-3 px-4">
+                              <div className="font-bold text-slate-900">{u.full_name || 'No Name Set'}</div>
+                              <div className="text-[11px] text-slate-500">
+                                {u.company_name ? `${u.company_name} · ` : ''}ID: {u.id.slice(0, 8)}...
+                              </div>
+                            </td>
+
+                            <td className="py-3 px-4 font-mono text-slate-700">
+                              {u.email}
+                            </td>
+
+                            <td className="py-3 px-4">
+                              <span className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider ${
+                                u.role === 'admin' 
+                                  ? 'bg-purple-100 text-purple-800 border border-purple-200' 
+                                  : u.role === 'contractor'
+                                  ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+                                  : u.role === 'procurement_manager'
+                                  ? 'bg-blue-100 text-blue-800 border border-blue-200'
+                                  : 'bg-slate-100 text-slate-700 border border-slate-200'
+                              }`}>
+                                {u.role === 'admin' && <Shield className="w-3 h-3 text-purple-600" />}
+                                {u.role || 'retail'}
+                              </span>
+                            </td>
+
+                            <td className="py-3 px-4">
+                              {u.is_wholesale_verified || u.role === 'admin' ? (
+                                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700">
+                                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                                  <span>Verified</span>
+                                </span>
+                              ) : (
+                                <span className="text-[11px] text-slate-400">Standard</span>
+                              )}
+                            </td>
+
+                            <td className="py-3 px-4 text-right">
+                              <div className="flex items-center justify-end gap-1.5">
+                                {u.role !== 'admin' && (
+                                  <button
+                                    onClick={() => handleSetUserRole(u.id, 'admin')}
+                                    disabled={isUpdating}
+                                    className="px-2.5 py-1 text-[11px] font-bold text-purple-900 bg-purple-50 hover:bg-purple-100 border border-purple-200 rounded-md transition-colors flex items-center gap-1 cursor-pointer"
+                                    title="Promote this user to Platform Administrator"
+                                  >
+                                    <Shield className="w-3 h-3 text-purple-700" />
+                                    <span>Make Admin</span>
+                                  </button>
+                                )}
+
+                                {u.role !== 'contractor' && (
+                                  <button
+                                    onClick={() => handleSetUserRole(u.id, 'contractor')}
+                                    disabled={isUpdating}
+                                    className="px-2.5 py-1 text-[11px] font-bold text-emerald-900 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-md transition-colors flex items-center gap-1 cursor-pointer"
+                                    title="Assign B2B Wholesale Contractor permissions"
+                                  >
+                                    <Building2 className="w-3 h-3 text-emerald-700" />
+                                    <span>Make Contractor</span>
+                                  </button>
+                                )}
+
+                                {u.role === 'admin' && (
+                                  <button
+                                    onClick={() => handleSetUserRole(u.id, 'retail')}
+                                    disabled={isUpdating}
+                                    className="px-2.5 py-1 text-[11px] font-semibold text-slate-600 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-md transition-colors cursor-pointer"
+                                    title="Demote to retail customer"
+                                  >
+                                    Demote to Retail
+                                  </button>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
           </div>
         )}
 

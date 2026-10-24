@@ -1,7 +1,7 @@
 import React from 'react';
 import { useQuote } from '../context/QuoteContext';
 import { CATEGORIES } from '../data/products';
-import { Layers, Phone, Mail, MapPin } from 'lucide-react';
+import { Layers, Phone, Mail, MapPin, ShieldCheck } from 'lucide-react';
 
 export const Footer: React.FC = () => {
   const { setCurrentView, userMode, setIsCartOpen, currentUser, setSelectedCategory } = useQuote();
@@ -74,6 +74,15 @@ export const Footer: React.FC = () => {
               <li>
                 <button onClick={() => setCurrentView('depot-contact')} className="hover:text-amber-400 transition-colors">
                   Depot Pickup & Fleet Info
+                </button>
+              </li>
+              <li>
+                <button 
+                  onClick={() => { setCurrentView('admin'); window.scrollTo({ top: 0, left: 0, behavior: 'instant' }); }} 
+                  className="hover:text-amber-400 text-amber-500 font-medium transition-colors flex items-center gap-1.5"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5 text-amber-500" />
+                  <span>Admin & Operations Portal</span>
                 </button>
               </li>
             </ul>

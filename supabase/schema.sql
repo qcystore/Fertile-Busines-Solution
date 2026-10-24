@@ -40,11 +40,16 @@ CREATE TABLE IF NOT EXISTS public.profiles (
     company_name TEXT,
     tin_number TEXT,
     role TEXT DEFAULT 'contractor' CHECK (role IN ('retail', 'contractor', 'procurement_manager', 'admin')),
+    is_admin BOOLEAN DEFAULT FALSE,
     is_wholesale_verified BOOLEAN DEFAULT FALSE,
     avatar_url TEXT,
     created_at TIMESTAMPTZ DEFAULT NOW(),
     updated_at TIMESTAMPTZ DEFAULT NOW()
 );
+
+-- Migration Helper for existing databases:
+-- ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS is_admin BOOLEAN DEFAULT FALSE;
+-- UPDATE public.profiles SET is_admin = TRUE WHERE role = 'admin';
 
 -- 4. CATEGORIES TABLE
 CREATE TABLE IF NOT EXISTS public.categories (

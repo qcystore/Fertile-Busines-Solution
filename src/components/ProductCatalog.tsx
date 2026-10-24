@@ -1,8 +1,10 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { CATEGORIES } from '../data/products';
 import { Product } from '../types';
 import { ProductCard } from './ProductCard';
+import { Pagination } from './Pagination';
 import { useQuote } from '../context/QuoteContext';
+import { getPaginatedProducts, getDistinctBrands } from '../lib/supabase';
 import { motion } from 'motion/react';
 import { 
   Filter, 
@@ -12,15 +14,15 @@ import {
   SlidersHorizontal, 
   ShieldCheck, 
   Check, 
-  Zap,
-  ArrowRight,
-  Truck,
-  ClipboardList,
-  X,
-  ChevronDown,
-  Package,
-  Loader2,
-  CheckCircle2
+  Zap, 
+  ArrowRight, 
+  Truck, 
+  ClipboardList, 
+  X, 
+  ChevronDown, 
+  Package, 
+  Loader2, 
+  CheckCircle2 
 } from 'lucide-react';
 
 export const ProductCatalog: React.FC = () => {
@@ -29,27 +31,72 @@ export const ProductCatalog: React.FC = () => {
     setCurrentView, 
     totalItemsCount, 
     searchQuery, 
-    setSearchQuery,
-    selectedCategory,
-    setSelectedCategory,
-    products,
-    isProductsLoading,
-    refreshProducts
+    setSearchQuery, 
+    selectedCategory, 
+    setSelectedCategory 
   } = useQuote();
 
   const [selectedBrand, setSelectedBrand] = useState<string>('All');
   const [sortBy, setSortBy] = useState<'featured' | 'price-asc' | 'price-desc' | 'power'>('featured');
+  const [brands, setBrands] = useState<string[]>(['All']);
 
-  // Random featured products
+  // Server-Side Pagination State
+  const [currentPage, setCurrentPage] = useState<number>(1);
+  const [pageSize, setPageSize] = useState<number>(24);
+  const [serverProducts, setServerProducts] = useState<Product[]>([]);
+  const [totalCount, setTotalCount] = useState<number>(0);
+  const [totalPages, setTotalPages] = useState<number>(1);
+  const [isLoadingProducts, setIsLoadingProducts] = useState<boolean>(true);
+
+  const catalogGridRef = useRef<HTMLDivElement>(null);
+
+  // Load distinct brands from Supabase
+  useEffect(() => {
+    getDistinctBrands().then(setBrands).catch(() => {});
+  }, []);
+
+  // Reset to page 1 whenever search, category, brand, or sort changes
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [selectedCategory, selectedBrand, searchQuery, sortBy]);
+
+  // Execute server-side paginated query
+  useEffect(() => {
+    let isCancelled = false;
+    const fetchPage = async () => {
+      setIsLoadingProducts(true);
+      try {
+        const res = await getPaginatedProducts({
+          category: selectedCategory,
+          brand: selectedBrand,
+          search: searchQuery,
+          page: currentPage,
+          limit: pageSize,
+          sortBy,
+        });
+
+        if (!isCancelled) {
+          setServerProducts(res.data);
+          setTotalCount(res.total);
+          setTotalPages(res.totalPages);
+        }
+      } catch (err) {
+        console.error('Error fetching paginated products:', err);
+      } finally {
+        if (!isCancelled) {
+          setIsLoadingProducts(false);
+        }
+      }
+    };
+
+    fetchPage();
+    return () => { isCancelled = true; };
+  }, [selectedCategory, selectedBrand, searchQuery, sortBy, currentPage, pageSize]);
+
+  // Random featured products from the currently loaded batch
   const randomFeatured = useMemo(() => {
-    return products.slice(0, 4);
-  }, [products]);
-
-  // Extract unique brands
-  const brands = useMemo(() => {
-    const set = new Set(products.map(p => p.brand).filter(Boolean));
-    return ['All', ...Array.from(set)];
-  }, [products]);
+    return serverProducts.slice(0, 4);
+  }, [serverProducts]);
 
   const activeFiltersCount = (selectedCategory !== 'All Categories' ? 1 : 0) + 
                              (selectedBrand !== 'All' ? 1 : 0) + 
@@ -59,31 +106,14 @@ export const ProductCatalog: React.FC = () => {
     setSelectedCategory('All Categories');
     setSelectedBrand('All');
     setSearchQuery('');
+    setCurrentPage(1);
   };
 
-  const filteredProducts = useMemo(() => {
-    let list = products.filter(product => {
-      const matchCategory = selectedCategory === 'All Categories' || product.category === selectedCategory;
-      const matchBrand = selectedBrand === 'All' || product.brand === selectedBrand;
-      const matchSearch = 
-        product.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        product.sku.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        product.shortDescription.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        product.category.toLowerCase().includes(searchQuery.toLowerCase());
-
-      return matchCategory && matchBrand && matchSearch;
-    });
-
-    if (sortBy === 'price-asc') {
-      list = [...list].sort((a, b) => (userMode === 'wholesale' ? a.wholesalePrice - b.wholesalePrice : a.retailPrice - b.retailPrice));
-    } else if (sortBy === 'price-desc') {
-      list = [...list].sort((a, b) => (userMode === 'wholesale' ? b.wholesalePrice - a.wholesalePrice : b.retailPrice - a.retailPrice));
-    } else if (sortBy === 'power') {
-      list = [...list].sort((a, b) => b.weightKg - a.weightKg);
+  const scrollToProducts = () => {
+    if (catalogGridRef.current) {
+      catalogGridRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
-
-    return list;
-  }, [products, selectedCategory, selectedBrand, searchQuery, sortBy, userMode]);
+  };
 
   return (
     <motion.div
@@ -108,16 +138,9 @@ export const ProductCatalog: React.FC = () => {
               <div className="absolute right-0 top-0 bottom-0 w-1/2 bg-gradient-to-l from-amber-500/10 to-transparent pointer-events-none" />
               
               <div className="relative z-10 p-6 sm:p-8 md:p-10 h-full flex flex-col justify-center max-w-xl">
-                <div className="text-[10px] md:text-xs font-bold tracking-widest text-amber-400 uppercase mb-2 flex items-center gap-2">
-                  <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse" />
-                  FERTILE BUSINESS SOLUTIONS · INDUSTRIAL PROCUREMENT
-                </div>
                 <h1 className="text-xl sm:text-2xl md:text-3xl font-extrabold text-white mb-2 md:mb-3 leading-tight tracking-tight">
                   Essential Equipment. Managed. Delivered.
                 </h1>
-                <p className="text-xs sm:text-sm text-slate-300 max-w-md leading-relaxed font-medium">
-                  Direct commercial supply, proforma RFQ generation, wholesale contractor pricing, and fast depot dispatch across Ghana.
-                </p>
                 
                 <div className="pt-4 flex flex-wrap items-center gap-3 text-xs text-slate-300">
                   <span className="flex items-center gap-1.5 font-medium">
@@ -142,11 +165,11 @@ export const ProductCatalog: React.FC = () => {
                 <div>
                   <div className="text-[10px] font-extrabold text-slate-400 uppercase tracking-widest flex items-center gap-2 mb-1">
                     <span className="w-1.5 h-1.5 rounded-full bg-amber-400"></span>
-                    FEATURED AT FERTILE BUSINESS
+                    FEATURED EQUIPMENT
                   </div>
                   <h2 className="text-xl font-bold text-slate-800">What to explore now</h2>
                 </div>
-                {products.length > 0 && (
+                {totalCount > 0 && (
                   <button
                     onClick={() => { setSelectedCategory('All Categories'); setCurrentView('all-products'); }}
                     className="text-xs font-bold text-amber-700 hover:text-amber-900 hover:underline flex items-center gap-1 shrink-0"
@@ -289,20 +312,27 @@ export const ProductCatalog: React.FC = () => {
         </aside>
 
         {/* Right Main Grid (9 Cols on Desktop, Full Width on Mobile) */}
-        <main className="lg:col-span-9 space-y-3">
+        <main ref={catalogGridRef} className="lg:col-span-9 space-y-3">
           
           {/* Controls Bar: Count & Sort */}
-          <div className="bg-white p-2 sm:p-2.5 rounded-lg border border-slate-200 shadow-2xs flex items-center justify-between gap-2 text-xs">
-            <div className="text-slate-600 font-medium">
-              Showing <strong className="text-slate-900 font-bold">{filteredProducts.length}</strong> tools
+          <div className="bg-white p-2 sm:p-2.5 rounded-lg border border-slate-200 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+            <div className="text-slate-600 font-medium flex items-center gap-2">
+              <span>
+                Showing <strong className="text-slate-900 font-bold">{totalCount > 0 ? (currentPage - 1) * pageSize + 1 : 0}</strong>–
+                <strong className="text-slate-900 font-bold">{Math.min(currentPage * pageSize, totalCount)}</strong> of{' '}
+                <strong className="text-slate-900 font-bold">{totalCount}</strong> products
+              </span>
+              {isLoadingProducts && (
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-600" />
+              )}
             </div>
 
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-2">
               <span className="text-slate-500 hidden sm:inline">Sort:</span>
               <select
                 value={sortBy}
                 onChange={(e) => setSortBy(e.target.value as any)}
-                className="bg-slate-50 border border-slate-300 rounded-md px-2 py-1 text-xs text-slate-800 font-semibold focus:outline-none focus:ring-2 focus:ring-amber-500"
+                className="bg-slate-50 border border-slate-300 rounded-md px-2 py-1 text-xs text-slate-800 font-semibold focus:outline-none focus:ring-2 focus:ring-amber-500 cursor-pointer"
               >
                 <option value="featured">Featured & Popular</option>
                 <option value="price-asc">Price: Low to High</option>
@@ -313,21 +343,49 @@ export const ProductCatalog: React.FC = () => {
           </div>
 
           {/* Product Grid */}
-          {filteredProducts.length === 0 ? (
+          {isLoadingProducts && serverProducts.length === 0 ? (
+            <div className="bg-white rounded-2xl border border-slate-200 p-12 text-center space-y-3">
+              <Loader2 className="w-8 h-8 text-amber-500 animate-spin mx-auto" />
+              <p className="text-xs font-semibold text-slate-600">Loading catalog items from server...</p>
+            </div>
+          ) : serverProducts.length === 0 ? (
             <div className="bg-white rounded-2xl border border-slate-200 p-8 sm:p-12 text-center space-y-3">
               <p className="text-sm font-bold text-slate-800">No tools matched your active filters.</p>
               <button
                 onClick={resetFilters}
-                className="px-4 py-2 bg-slate-900 text-white rounded-lg text-xs font-bold"
+                className="px-4 py-2 bg-slate-900 text-white rounded-lg text-xs font-bold cursor-pointer hover:bg-slate-800"
               >
                 Reset Filters
               </button>
             </div>
           ) : (
-            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-3 xl:grid-cols-4 gap-2.5 sm:gap-3.5">
-              {filteredProducts.map((product, idx) => (
-                <ProductCard key={product.id} product={product} index={idx} />
-              ))}
+            <div className={`space-y-4 ${isLoadingProducts ? 'opacity-60 transition-opacity' : ''}`}>
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-3 xl:grid-cols-4 gap-2.5 sm:gap-3.5">
+                {serverProducts.map((product, idx) => (
+                  <ProductCard key={product.id} product={product} index={idx} />
+                ))}
+              </div>
+
+              {/* Server-Side Pagination Controls */}
+              <div className="bg-white rounded-xl border border-slate-200/90 shadow-2xs">
+                <Pagination
+                  currentPage={currentPage}
+                  totalPages={totalPages}
+                  totalItems={totalCount}
+                  itemsPerPage={pageSize}
+                  onPageChange={(p) => {
+                    setCurrentPage(p);
+                    scrollToProducts();
+                  }}
+                  onPageSizeChange={(s) => {
+                    setPageSize(s);
+                    setCurrentPage(1);
+                    scrollToProducts();
+                  }}
+                  pageSizeOptions={[12, 24, 48, 96]}
+                  isLoading={isLoadingProducts}
+                />
+              </div>
             </div>
           )}
 

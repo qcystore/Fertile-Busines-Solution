@@ -18,6 +18,177 @@ export const supabase: SupabaseClient | null = isSupabaseConfigured
   ? createClient(supabaseUrl, supabaseAnonKey)
   : null;
 
+export interface PaginatedResult<T> {
+  data: T[];
+  total: number;
+  page: number;
+  limit: number;
+  totalPages: number;
+}
+
+/**
+ * Server-side paginated product query with exact count, filters, and sorting.
+ * Ensures that even with 4,000+ products, only the requested slice (e.g. 24 items) is fetched.
+ */
+export async function getPaginatedProducts(options?: {
+  category?: string;
+  brand?: string;
+  search?: string;
+  page?: number;
+  limit?: number;
+  sortBy?: 'featured' | 'price-asc' | 'price-desc' | 'power';
+  includeUnpublished?: boolean;
+}): Promise<PaginatedResult<Product>> {
+  const page = Math.max(1, options?.page ?? 1);
+  const limit = Math.max(1, options?.limit ?? 24);
+  const offset = (page - 1) * limit;
+
+  if (isSupabaseConfigured && supabase) {
+    try {
+      let query = supabase
+        .from('products')
+        .select(`
+          id,
+          sku,
+          name,
+          brand,
+          category_id,
+          subcategory,
+          retail_price,
+          wholesale_price,
+          wholesale_moq,
+          inventory_count,
+          stock_status,
+          depot_location,
+          image_url,
+          gallery_images,
+          short_description,
+          full_description,
+          key_features,
+          specs,
+          certifications,
+          warranty,
+          lead_time_days,
+          weight_kg,
+          is_popular,
+          categories (
+            name,
+            slug
+          )
+        `, { count: 'exact' });
+
+      if (!options?.includeUnpublished) {
+        query = query.eq('is_published', true);
+      }
+
+      if (options?.category && options.category !== 'All Categories') {
+        query = query.ilike('categories.name', `%${options.category}%`);
+      }
+
+      if (options?.brand && options.brand !== 'All') {
+        query = query.eq('brand', options.brand);
+      }
+
+      if (options?.search && options.search.trim()) {
+        const s = options.search.trim();
+        query = query.or(`name.ilike.%${s}%,sku.ilike.%${s}%,brand.ilike.%${s}%`);
+      }
+
+      // Server-side ordering
+      if (options?.sortBy === 'price-asc') {
+        query = query.order('retail_price', { ascending: true });
+      } else if (options?.sortBy === 'price-desc') {
+        query = query.order('retail_price', { ascending: false });
+      } else if (options?.sortBy === 'power') {
+        query = query.order('weight_kg', { ascending: false });
+      } else {
+        query = query.order('sl_no', { ascending: true, nullsFirst: false });
+      }
+
+      // Server-side range pagination
+      query = query.range(offset, offset + limit - 1);
+
+      const { data, error, count } = await query;
+
+      if (!error && data) {
+        const mappedProducts: Product[] = data.map((row: any) => ({
+          id: row.id,
+          sku: row.sku,
+          name: row.name,
+          brand: row.brand,
+          category: row.categories?.name || 'Industrial Tools',
+          subcategory: row.subcategory || '',
+          retailPrice: Number(row.retail_price),
+          wholesalePrice: Number(row.wholesale_price),
+          wholesaleTiers: [
+            { minQty: row.wholesale_moq || 3, pricePerUnit: Number(row.wholesale_price), discountPct: 15 },
+            { minQty: (row.wholesale_moq || 3) * 3, pricePerUnit: Number(row.wholesale_price) * 0.9, discountPct: 22 },
+          ],
+          wholesaleMoq: row.wholesale_moq || 3,
+          inventoryCount: row.inventory_count || 10,
+          stockStatus: row.stock_status || 'in-stock',
+          depotLocation: row.depot_location || 'Central Depot',
+          image: row.image_url,
+          galleryImages: row.gallery_images || [row.image_url],
+          shortDescription: row.short_description || '',
+          fullDescription: row.full_description || '',
+          keyFeatures: row.key_features || [],
+          specs: Array.isArray(row.specs) ? row.specs : [],
+          certifications: row.certifications || ['CE', 'ISO 9001'],
+          warranty: row.warranty || '1-Year Commercial Warranty',
+          leadTimeDays: row.lead_time_days || 1,
+          weightKg: Number(row.weight_kg) || 10,
+          isPopular: Boolean(row.is_popular),
+        }));
+
+        const total = count ?? mappedProducts.length;
+        const totalPages = Math.max(1, Math.ceil(total / limit));
+
+        return {
+          data: mappedProducts,
+          total,
+          page,
+          limit,
+          totalPages
+        };
+      }
+    } catch (err) {
+      console.warn('Supabase paginated query error:', err);
+    }
+  }
+
+  return {
+    data: [],
+    total: 0,
+    page,
+    limit,
+    totalPages: 1
+  };
+}
+
+/**
+ * Fetch distinct brands directly from Supabase for fast filter rendering.
+ */
+export async function getDistinctBrands(): Promise<string[]> {
+  if (isSupabaseConfigured && supabase) {
+    try {
+      const { data, error } = await supabase
+        .from('products')
+        .select('brand')
+        .eq('is_published', true)
+        .not('brand', 'is', null);
+
+      if (!error && data) {
+        const unique = Array.from(new Set(data.map((r: any) => r.brand).filter(Boolean)));
+        return ['All', ...unique.sort()];
+      }
+    } catch (e) {
+      console.warn('Failed to fetch distinct brands:', e);
+    }
+  }
+  return ['All', 'TOTAL', 'Ingco', 'Bosch', 'DeWalt'];
+}
+
 /**
  * Fetch products from Supabase with safe fallback to in-memory Excel seed data.
  * Enforces server-side projection and pagination to respect Supabase free-tier limits.
@@ -227,12 +398,22 @@ export async function submitWholesaleApplicationToSupabase(app: WholesaleApplica
 export async function signInUser(
   email: string, 
   password: string
-): Promise<{ success: boolean; user?: any; error?: string }> {
+): Promise<{ success: boolean; user?: any; profile?: any; error?: string }> {
   if (isSupabaseConfigured && supabase) {
     try {
       const { data, error } = await supabase.auth.signInWithPassword({ email, password });
       if (error) throw error;
-      return { success: true, user: data.user };
+      
+      let profile = null;
+      if (data.user) {
+        const { data: profData } = await supabase
+          .from('profiles')
+          .select('*')
+          .eq('id', data.user.id)
+          .single();
+        profile = profData;
+      }
+      return { success: true, user: data.user, profile };
     } catch (err: any) {
       return { success: false, error: err.message || 'Invalid email or password' };
     }
@@ -255,10 +436,15 @@ export async function signUpUser(
 ): Promise<{ success: boolean; user?: any; error?: string }> {
   if (isSupabaseConfigured && supabase) {
     try {
+      const redirectUrl = typeof window !== 'undefined' 
+        ? `${window.location.origin}/login?confirmed=true` 
+        : undefined;
+
       const { data, error } = await supabase.auth.signUp({
         email,
         password,
         options: {
+          emailRedirectTo: redirectUrl,
           data: {
             full_name: metadata.fullName,
             phone: metadata.phone,
@@ -283,5 +469,62 @@ export async function signUpUser(
       user_metadata: { full_name: metadata.fullName } 
     } 
   };
+}
+
+/**
+ * Verify whether a user is an administrator in Supabase.
+ * Checks both is_admin column and role column.
+ */
+export async function verifyAdminAccess(userEmailOrId?: string): Promise<{ isAdmin: boolean; error?: string }> {
+  if (!userEmailOrId && isSupabaseConfigured && supabase) {
+    const { data: { session } } = await supabase.auth.getSession();
+    if (!session?.user) {
+      return { isAdmin: false, error: 'You must be signed in with an administrator account.' };
+    }
+    userEmailOrId = session.user.id;
+  }
+
+  if (!userEmailOrId) {
+    return { isAdmin: false, error: 'User is not signed in.' };
+  }
+
+  // 1. Verify via secure server endpoint (uses Supabase service role key)
+  try {
+    const res = await fetch('/api/admin/verify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ 
+        userId: userEmailOrId.includes('@') ? undefined : userEmailOrId,
+        email: userEmailOrId.includes('@') ? userEmailOrId : undefined 
+      }),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      return { isAdmin: Boolean(data.isAdmin), error: data.error };
+    }
+  } catch (err) {
+    console.warn('Server verify fallback:', err);
+  }
+
+  // 2. Direct client query fallback
+  if (isSupabaseConfigured && supabase) {
+    try {
+      let query = supabase.from('profiles').select('*');
+      if (userEmailOrId.includes('@')) {
+        query = query.eq('email', userEmailOrId.trim());
+      } else {
+        query = query.eq('id', userEmailOrId);
+      }
+      const { data, error } = await query.single();
+      if (!error && data) {
+        const isAdm = Boolean(data.is_admin === true || data.role === 'admin');
+        return { isAdmin: isAdm };
+      }
+    } catch (e) {
+      console.warn('Direct Supabase verify fallback:', e);
+    }
+  }
+
+  return { isAdmin: false, error: 'Verification failed.' };
 }
 

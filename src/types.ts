@@ -110,7 +110,8 @@ export interface UserProfile {
   fullName: string;
   email: string;
   phone: string;
-  role: 'contractor' | 'retail' | 'procurement_manager';
+  role: 'contractor' | 'retail' | 'procurement_manager' | 'admin';
+  isAdmin?: boolean;
   companyName?: string;
   tinNumber?: string;
   isWholesaleVerified?: boolean;

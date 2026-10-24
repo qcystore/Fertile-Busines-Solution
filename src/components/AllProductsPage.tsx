@@ -1,62 +1,102 @@
-import React, { useMemo } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { CATEGORIES } from '../data/products';
 import { ProductCard } from './ProductCard';
+import { Pagination } from './Pagination';
 import { useQuote } from '../context/QuoteContext';
-import { ChevronDown, ArrowRight } from 'lucide-react';
+import { getPaginatedProducts } from '../lib/supabase';
+import { Product } from '../types';
+import { ChevronDown, Search, Loader2, SlidersHorizontal, RefreshCw } from 'lucide-react';
 
 export const AllProductsPage: React.FC = () => {
   const { 
-    userMode, 
     setCurrentView, 
     searchQuery, 
+    setSearchQuery,
     selectedCategory,
     setSelectedCategory,
-    products
   } = useQuote();
 
-  // Filter products by search query and category
-  const filteredProducts = useMemo(() => {
-    return products.filter(product => {
-      const matchCategory = selectedCategory === 'All Categories' || product.category === selectedCategory;
-      const matchSearch = 
-        product.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        product.sku.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        product.category.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        product.brand.toLowerCase().includes(searchQuery.toLowerCase());
+  // Server-Side Pagination State
+  const [currentPage, setCurrentPage] = useState<number>(1);
+  const [pageSize, setPageSize] = useState<number>(24);
+  const [products, setProducts] = useState<Product[]>([]);
+  const [totalCount, setTotalCount] = useState<number>(0);
+  const [totalPages, setTotalPages] = useState<number>(1);
+  const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [sortBy, setSortBy] = useState<'featured' | 'price-asc' | 'price-desc' | 'power'>('featured');
 
-      return matchCategory && matchSearch;
-    });
-  }, [selectedCategory, searchQuery]);
+  const topRef = useRef<HTMLDivElement>(null);
 
-  // Group products into category sections
-  const categorizedSections = useMemo(() => {
-    const relevantCategories = CATEGORIES.filter(c => c !== 'All Categories');
-    
-    return relevantCategories.map(cat => {
-      const prodsInCat = filteredProducts.filter(p => p.category === cat);
-      return {
-        categoryName: cat,
-        products: prodsInCat,
-      };
-    }).filter(section => section.products.length > 0);
-  }, [filteredProducts]);
+  // Reset to page 1 on category, search, or sort change
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [selectedCategory, searchQuery, sortBy]);
+
+  // Fetch paginated slice directly from Supabase
+  useEffect(() => {
+    let isCancelled = false;
+
+    const fetchItems = async () => {
+      setIsLoading(true);
+      try {
+        const res = await getPaginatedProducts({
+          category: selectedCategory,
+          search: searchQuery,
+          page: currentPage,
+          limit: pageSize,
+          sortBy,
+        });
+
+        if (!isCancelled) {
+          setProducts(res.data);
+          setTotalCount(res.total);
+          setTotalPages(res.totalPages);
+        }
+      } catch (err) {
+        console.error('Error fetching paginated products:', err);
+      } finally {
+        if (!isCancelled) {
+          setIsLoading(false);
+        }
+      }
+    };
+
+    fetchItems();
+    return () => {
+      isCancelled = true;
+    };
+  }, [selectedCategory, searchQuery, currentPage, pageSize, sortBy]);
+
+  const scrollToTop = () => {
+    if (topRef.current) {
+      topRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  };
 
   return (
-    <div className="w-full bg-slate-50 min-h-screen pb-24 pt-4 sm:pt-6">
+    <div ref={topRef} className="w-full bg-slate-50 min-h-screen pb-24 pt-4 sm:pt-6">
       <div className="max-w-[1400px] mx-auto px-4 lg:px-6 space-y-6">
         
         {/* Simple Page Header */}
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pb-2 border-b border-slate-200/60">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pb-3 border-b border-slate-200/80">
           <div>
-            <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight">
-              {selectedCategory === 'All Categories' ? 'All Products' : selectedCategory}
+            <div className="flex items-center gap-2">
+              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-amber-100 text-amber-800">
+                Equipment Catalog
+              </span>
+              <span className="text-xs text-slate-500 font-medium">
+                Server-Paginated High Performance
+              </span>
+            </div>
+            <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight mt-1">
+              {selectedCategory === 'All Categories' ? 'Full Product Catalog' : selectedCategory}
             </h1>
           </div>
 
           <div className="flex items-center gap-2 text-xs">
             <button 
               onClick={() => setCurrentView('catalog')}
-              className="text-slate-500 hover:text-slate-900 font-medium"
+              className="text-slate-500 hover:text-slate-900 font-medium cursor-pointer"
             >
               Home
             </button>
@@ -68,7 +108,7 @@ export const AllProductsPage: React.FC = () => {
         </div>
 
         {/* Category Filter Controls */}
-        <div className="space-y-2">
+        <div className="space-y-3">
           {/* Mobile Category Dropdown Selector (< md) */}
           <div className="md:hidden">
             <label htmlFor="all-products-mobile-cat-dropdown" className="sr-only">
@@ -99,10 +139,10 @@ export const AllProductsPage: React.FC = () => {
                 <button
                   key={idx}
                   onClick={() => setSelectedCategory(cat)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors ${
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
                     isSelected
-                      ? 'bg-slate-900 text-white'
-                      : 'bg-white text-slate-700 hover:bg-slate-100 hover:text-slate-900 border border-slate-200'
+                      ? 'bg-slate-900 text-white shadow-xs'
+                      : 'bg-white text-slate-700 hover:bg-slate-100 hover:text-slate-900 border border-slate-200 shadow-2xs'
                   }`}
                 >
                   {cat}
@@ -112,78 +152,96 @@ export const AllProductsPage: React.FC = () => {
           </div>
         </div>
 
+        {/* Controls & Counts Bar */}
+        <div className="bg-white p-3 rounded-xl border border-slate-200/90 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+          <div className="text-slate-600 font-medium flex items-center gap-2">
+            <span>
+              Showing <strong className="text-slate-900 font-bold">{totalCount > 0 ? (currentPage - 1) * pageSize + 1 : 0}</strong>–
+              <strong className="text-slate-900 font-bold">{Math.min(currentPage * pageSize, totalCount)}</strong> of{' '}
+              <strong className="text-slate-900 font-bold">{totalCount.toLocaleString()}</strong> equipment items
+            </span>
+            {isLoading && (
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-600" />
+            )}
+          </div>
+
+          <div className="flex items-center gap-3">
+            <div className="flex items-center gap-1.5">
+              <SlidersHorizontal className="w-3.5 h-3.5 text-slate-400" />
+              <span className="text-slate-500 text-[11px]">Sort:</span>
+              <select
+                value={sortBy}
+                onChange={(e) => setSortBy(e.target.value as any)}
+                className="bg-slate-50 border border-slate-200 rounded-md px-2 py-1 text-xs text-slate-800 font-semibold focus:outline-none focus:ring-1 focus:ring-amber-500 cursor-pointer shadow-2xs"
+              >
+                <option value="featured">Featured & Popular</option>
+                <option value="price-asc">Price: Low to High</option>
+                <option value="price-desc">Price: High to Low</option>
+                <option value="power">Heavy Rating</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
         {/* Products Content */}
-        {filteredProducts.length === 0 ? (
-          <div className="py-16 text-center">
-            <p className="text-sm font-semibold text-slate-700">No products found</p>
+        {isLoading && products.length === 0 ? (
+          <div className="py-20 text-center space-y-3 bg-white rounded-2xl border border-slate-200/90 shadow-2xs">
+            <Loader2 className="w-8 h-8 text-amber-500 animate-spin mx-auto" />
+            <p className="text-xs font-semibold text-slate-600">Retrieving catalog page from server...</p>
+          </div>
+        ) : products.length === 0 ? (
+          <div className="py-16 text-center bg-white rounded-2xl border border-slate-200 shadow-2xs space-y-3">
+            <p className="text-sm font-bold text-slate-800">No products found</p>
             {searchQuery && (
-              <p className="text-xs text-slate-500 mt-1">
+              <p className="text-xs text-slate-500">
                 No items match your search for "{searchQuery}"
               </p>
             )}
             <button
-              onClick={() => setSelectedCategory('All Categories')}
-              className="mt-4 px-4 py-1.5 bg-slate-900 text-white rounded-lg text-xs font-semibold hover:bg-slate-800"
+              onClick={() => {
+                setSelectedCategory('All Categories');
+                setSearchQuery('');
+              }}
+              className="px-4 py-2 bg-slate-900 text-white rounded-lg text-xs font-bold hover:bg-slate-800 cursor-pointer shadow-sm"
             >
-              View All Products
+              Reset Filters & Show All
             </button>
           </div>
         ) : (
-          /* When All Categories is selected: show categories separated by a lightly visible line */
-          selectedCategory === 'All Categories' ? (
-            <div className="space-y-10 pt-2">
-              {categorizedSections.map((section, idx) => (
-                <section 
-                  key={section.categoryName}
-                  className={`${idx !== 0 ? 'pt-10 border-t border-slate-200/70' : ''}`}
-                >
-                  {/* Category Header */}
-                  <div className="flex items-center justify-between mb-4">
-                    <h2 className="text-lg sm:text-xl font-bold text-slate-900 tracking-tight">
-                      {section.categoryName}
-                    </h2>
-                    <button
-                      onClick={() => setSelectedCategory(section.categoryName)}
-                      className="inline-flex items-center gap-1 text-xs font-semibold text-slate-600 hover:text-slate-900 hover:underline lowercase group cursor-pointer"
-                      title={`View all ${section.categoryName} products`}
-                    >
-                      <span>all</span>
-                      <ArrowRight className="w-3.5 h-3.5 transition-transform group-hover:translate-x-0.5 text-slate-500 group-hover:text-slate-900" />
-                    </button>
-                  </div>
-
-                  {/* Products Grid */}
-                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3 sm:gap-4">
-                    {section.products.map((product, pIdx) => (
-                      <ProductCard key={product.id} product={product} index={pIdx} />
-                    ))}
-                  </div>
-                </section>
+          <div className={`space-y-6 ${isLoading ? 'opacity-60 transition-opacity' : ''}`}>
+            {/* Responsive Grid */}
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-4 gap-3 sm:gap-4">
+              {products.map((product, idx) => (
+                <ProductCard key={product.id} product={product} index={idx} />
               ))}
             </div>
-          ) : (
-            /* When a specific category is selected */
-            <div className="space-y-4 pt-2">
-              <div className="flex items-center justify-between text-xs text-slate-500 pb-2">
-                <span>{filteredProducts.length} {filteredProducts.length === 1 ? 'item' : 'items'} in {selectedCategory}</span>
-                <button
-                  onClick={() => setSelectedCategory('All Categories')}
-                  className="font-semibold text-slate-700 hover:text-slate-900 hover:underline"
-                >
-                  Show all categories
-                </button>
-              </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3 sm:gap-4">
-                {filteredProducts.map((product, idx) => (
-                  <ProductCard key={product.id} product={product} index={idx} />
-                ))}
-              </div>
+            {/* Server-Side Pagination Bar */}
+            <div className="bg-white rounded-xl border border-slate-200/90 shadow-2xs">
+              <Pagination
+                currentPage={currentPage}
+                totalPages={totalPages}
+                totalItems={totalCount}
+                itemsPerPage={pageSize}
+                onPageChange={(p) => {
+                  setCurrentPage(p);
+                  scrollToTop();
+                }}
+                onPageSizeChange={(s) => {
+                  setPageSize(s);
+                  setCurrentPage(1);
+                  scrollToTop();
+                }}
+                pageSizeOptions={[12, 24, 48, 96]}
+                isLoading={isLoading}
+              />
             </div>
-          )
+          </div>
         )}
 
       </div>
     </div>
   );
 };
+
+export default AllProductsPage;

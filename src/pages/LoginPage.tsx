@@ -26,6 +26,17 @@ export const LoginPage: React.FC = () => {
   const [showPassword, setShowPassword] = useState(false);
   const [forgotModalOpen, setForgotModalOpen] = useState(false);
   const [forgotEmail, setForgotEmail] = useState('');
+  const [confirmModalOpen, setConfirmModalOpen] = useState(false);
+  const [registeredEmail, setRegisteredEmail] = useState('');
+
+  // Check if user arrived via verification link
+  React.useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('confirmed') === 'true' || window.location.hash.includes('access_token')) {
+      showToast('Email verified successfully! You may now sign in.', 'success');
+      setMode('signin');
+    }
+  }, [showToast]);
 
   // Sign In Form State
   const [email, setEmail] = useState('');
@@ -54,30 +65,44 @@ export const LoginPage: React.FC = () => {
     try {
       const res = await signInUser(email.trim(), password);
       if (!res.success) {
-        setErrorMessage(res.error || 'Invalid credentials. Please verify your email and password.');
+        const errStr = (res.error || '').toLowerCase();
+        if (errStr.includes('confirm') || errStr.includes('verified') || errStr.includes('email not confirmed')) {
+          setRegisteredEmail(email.trim());
+          setConfirmModalOpen(true);
+          setErrorMessage('Please confirm your email address before logging in. Check your inbox for the confirmation link.');
+        } else {
+          setErrorMessage(res.error || 'Invalid credentials. Please verify your email and password.');
+        }
         setIsPending(false);
         return;
       }
 
-      // Detect role
+      // Detect role from Supabase profile or metadata
       const isContractor = email.toLowerCase().includes('contractor') || 
                            email.toLowerCase().includes('trade') || 
                            email.toLowerCase().includes('build') ||
                            email.toLowerCase().includes('b2b');
 
+      const userRole = res.profile?.role || res.user?.user_metadata?.role || (isContractor ? 'contractor' : 'retail');
+
       login({
         id: res.user?.id || 'usr_' + Date.now(),
-        fullName: res.user?.user_metadata?.full_name || email.split('@')[0].toUpperCase(),
+        fullName: res.profile?.full_name || res.user?.user_metadata?.full_name || email.split('@')[0].toUpperCase(),
         email: email.trim(),
-        phone: '+233 24 456 7890',
-        role: isContractor ? 'contractor' : 'retail',
-        companyName: isContractor ? (companyName || 'Industrial Trade Partner Ltd') : undefined,
-        tinNumber: isContractor ? (tinNumber || 'P0029348102') : undefined,
-        isWholesaleVerified: isContractor,
+        phone: res.profile?.phone || res.user?.user_metadata?.phone || '+233 24 456 7890',
+        role: userRole,
+        companyName: res.profile?.company_name || (isContractor ? (companyName || 'Industrial Trade Partner Ltd') : undefined),
+        tinNumber: res.profile?.tin_number || (isContractor ? (tinNumber || 'P0029348102') : undefined),
+        isWholesaleVerified: res.profile?.is_wholesale_verified || (userRole === 'admin' || isContractor),
       });
 
-      showToast('Signed in successfully', 'success');
-      setCurrentView('catalog');
+      if (userRole === 'admin') {
+        showToast('Signed in as Administrator', 'success');
+        setCurrentView('admin');
+      } else {
+        showToast('Signed in successfully', 'success');
+        setCurrentView('catalog');
+      }
     } catch (err: any) {
       setErrorMessage(err.message || 'An unexpected authentication error occurred.');
     } finally {
@@ -117,19 +142,13 @@ export const LoginPage: React.FC = () => {
         return;
       }
 
-      login({
-        id: res.user?.id || 'usr_' + Date.now(),
-        fullName: fullName.trim(),
-        email: email.trim(),
-        phone: phone.startsWith('+233') ? phone.trim() : `+233 ${phone.trim()}`,
-        role,
-        companyName: role === 'contractor' ? companyName.trim() : undefined,
-        tinNumber: role === 'contractor' ? tinNumber.trim() : undefined,
-        isWholesaleVerified: role === 'contractor',
-      });
-
-      showToast(`Account registered for ${fullName}!`, 'success');
-      setCurrentView('catalog');
+      // DO NOT automatically log in the user.
+      // Require email confirmation:
+      setRegisteredEmail(email.trim());
+      setConfirmModalOpen(true);
+      setMode('signin');
+      setPassword('');
+      showToast('Go to your email to confirm your account before logging in.', 'info');
     } catch (err: any) {
       setErrorMessage(err.message || 'An unexpected error occurred during signup.');
     } finally {
@@ -539,6 +558,61 @@ export const LoginPage: React.FC = () => {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* EMAIL CONFIRMATION POP-UP MODAL */}
+      {confirmModalOpen && (
+        <div 
+          className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/70 backdrop-blur-xs animate-fadeIn"
+          onClick={() => setConfirmModalOpen(false)}
+        >
+          <div 
+            className="bg-white rounded-2xl max-w-sm sm:max-w-md w-full p-6 sm:p-7 shadow-2xl border border-slate-200 text-center space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="w-16 h-16 rounded-2xl bg-amber-500/10 border border-amber-500/20 text-amber-600 flex items-center justify-center mx-auto shadow-sm">
+              <Mail className="w-8 h-8 text-amber-600" />
+            </div>
+
+            <div className="space-y-1.5">
+              <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-amber-100 text-amber-900 border border-amber-200">
+                Action Required
+              </span>
+              <h2 className="text-lg sm:text-xl font-black text-slate-900 tracking-tight leading-snug">
+                Go to your email to confirm your account before logging in
+              </h2>
+              <p className="text-xs text-slate-600 leading-relaxed max-w-xs mx-auto">
+                We've sent a verification link to <strong className="text-slate-900 font-mono">{registeredEmail}</strong>. Please check your inbox and click the link to confirm your account.
+              </p>
+            </div>
+
+            <div className="bg-slate-50 rounded-xl p-3 border border-slate-200 text-left text-[11px] space-y-2 text-slate-600">
+              <div className="flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                <span>Account registration created successfully</span>
+              </div>
+              <div className="flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 text-amber-500 shrink-0" />
+                <span>Confirmation email dispatched by Supabase</span>
+              </div>
+              <div className="flex items-center gap-2 text-slate-500">
+                <div className="w-4 h-4 rounded-full border border-slate-300 shrink-0 flex items-center justify-center text-[9px] font-bold">3</div>
+                <span>Click the email link, then log in below</span>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setConfirmModalOpen(false);
+                setMode('signin');
+              }}
+              className="w-full py-2.5 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition-colors shadow-sm cursor-pointer"
+            >
+              Got it, go to Sign In
+            </button>
           </div>
         </div>
       )}
