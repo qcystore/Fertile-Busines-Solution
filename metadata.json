@@ -1,0 +1,8 @@
+{
+  "name": "Fertile Business Website",
+  "description": "Commercial hardware and power tools supplier with dedicated Request for Quote (RFQ) catalog and wholesale bulk portal.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

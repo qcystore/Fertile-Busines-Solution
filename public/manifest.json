@@ -1,0 +1,27 @@
+{
+  "id": "/",
+  "name": "Fertile",
+  "short_name": "Fertile",
+  "description": "Commercial hardware and power tools supplier with dedicated Request for Quote (RFQ) catalog and wholesale bulk portal.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#0B1528",
+  "theme_color": "#002D5B",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon.svg",
+      "sizes": "192x192 512x512",
+      "type": "image/svg+xml",
+      "purpose": "maskable"
+    }
+  ],
+  "categories": ["business", "shopping", "productivity"]
+}

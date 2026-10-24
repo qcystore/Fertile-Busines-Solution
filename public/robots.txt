@@ -1,0 +1,16 @@
+# Robots.txt for Fertile Commercial Hardware & Power Tools
+User-agent: *
+Allow: /
+Allow: /all-products
+Allow: /product/*
+Allow: /wholesale-apply
+Allow: /bulk-portal
+Allow: /contact
+Allow: /depot-contact
+
+# Disallow authenticated private state & session queries
+Disallow: /my-quotes
+Disallow: /api/
+
+# Sitemap Location
+Sitemap: https://ais-dev-oyuppmg633dg5lirbtq4ss-207795158635.europe-west2.run.app/sitemap.xml

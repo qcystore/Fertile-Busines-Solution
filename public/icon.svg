@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="fertileBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#002D5B" />
+      <stop offset="100%" stop-color="#081A2F" />
+    </linearGradient>
+    <linearGradient id="amberAccent" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#F59E0B" />
+      <stop offset="100%" stop-color="#D97706" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#fertileBg)"/>
+  <!-- Modern Industrial 'F' Geometry -->
+  <path d="M140 120 H372 C383 120 392 129 392 140 V180 C392 191 383 200 372 200 H220 V252 H340 C351 252 360 261 360 272 V312 C360 323 351 332 340 332 H220 V380 C220 391 211 400 200 400 H160 C149 400 140 391 140 380 Z" fill="#FFFFFF"/>
+  <circle cx="360" cy="380" r="28" fill="url(#amberAccent)"/>
+</svg>
