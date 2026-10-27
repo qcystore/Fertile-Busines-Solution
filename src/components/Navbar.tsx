@@ -159,7 +159,7 @@ export const Navbar: React.FC = () => {
         <div className="bg-[#002D5B] text-white text-[11px] px-3 sm:px-4 py-1">
           <div className="max-w-[1400px] mx-auto flex items-center justify-center sm:justify-between">
             <div className="font-medium truncate text-center sm:text-left">
-              Earn 1% back in Cash Credit on every delivered order
+              Official B2B Heavy Equipment & Trade Procurement Desk
             </div>
           </div>
         </div>

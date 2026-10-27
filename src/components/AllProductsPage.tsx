@@ -3,9 +3,9 @@ import { CATEGORIES } from '../data/products';
 import { ProductCard } from './ProductCard';
 import { Pagination } from './Pagination';
 import { useQuote } from '../context/QuoteContext';
-import { getPaginatedProducts } from '../lib/supabase';
+import { getPaginatedProducts, getOverallProductCount } from '../lib/supabase';
 import { Product } from '../types';
-import { ChevronDown, Search, Loader2, SlidersHorizontal, RefreshCw } from 'lucide-react';
+import { ChevronDown, Search, Loader2, SlidersHorizontal, RefreshCw, Package } from 'lucide-react';
 
 export const AllProductsPage: React.FC = () => {
   const { 
@@ -21,11 +21,17 @@ export const AllProductsPage: React.FC = () => {
   const [pageSize, setPageSize] = useState<number>(24);
   const [products, setProducts] = useState<Product[]>([]);
   const [totalCount, setTotalCount] = useState<number>(0);
+  const [overallCount, setOverallCount] = useState<number>(0);
   const [totalPages, setTotalPages] = useState<number>(1);
   const [isLoading, setIsLoading] = useState<boolean>(true);
-  const [sortBy, setSortBy] = useState<'featured' | 'price-asc' | 'price-desc' | 'power'>('featured');
+  const [sortBy, setSortBy] = useState<'featured' | 'price-asc' | 'price-desc' | 'power' | 'brand-asc' | 'brand-desc'>('featured');
 
   const topRef = useRef<HTMLDivElement>(null);
+
+  // Load overall backend product count
+  useEffect(() => {
+    getOverallProductCount().then(setOverallCount).catch(() => {});
+  }, []);
 
   // Reset to page 1 on category, search, or sort change
   useEffect(() => {
@@ -81,8 +87,9 @@ export const AllProductsPage: React.FC = () => {
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pb-3 border-b border-slate-200/80">
           <div>
             <div className="flex items-center gap-2">
-              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-amber-100 text-amber-800">
-                Equipment Catalog
+              <span className="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider bg-amber-50 text-amber-900 border border-amber-200 flex items-center gap-1 shadow-2xs">
+                <Package className="w-3 h-3 text-amber-600" />
+                <span>{overallCount > 0 ? `${overallCount.toLocaleString()} Products in Catalog` : 'Equipment Catalog'}</span>
               </span>
               <span className="text-xs text-slate-500 font-medium">
                 Server-Paginated High Performance
@@ -175,6 +182,8 @@ export const AllProductsPage: React.FC = () => {
                 className="bg-slate-50 border border-slate-200 rounded-md px-2 py-1 text-xs text-slate-800 font-semibold focus:outline-none focus:ring-1 focus:ring-amber-500 cursor-pointer shadow-2xs"
               >
                 <option value="featured">Featured & Popular</option>
+                <option value="brand-asc">Brand: A to Z</option>
+                <option value="brand-desc">Brand: Z to A</option>
                 <option value="price-asc">Price: Low to High</option>
                 <option value="price-desc">Price: High to Low</option>
                 <option value="power">Heavy Rating</option>

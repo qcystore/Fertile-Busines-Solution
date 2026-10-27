@@ -36,7 +36,7 @@ export async function getPaginatedProducts(options?: {
   search?: string;
   page?: number;
   limit?: number;
-  sortBy?: 'featured' | 'price-asc' | 'price-desc' | 'power';
+  sortBy?: 'featured' | 'price-asc' | 'price-desc' | 'power' | 'brand-asc' | 'brand-desc';
   includeUnpublished?: boolean;
 }): Promise<PaginatedResult<Product>> {
   const page = Math.max(1, options?.page ?? 1);
@@ -101,6 +101,10 @@ export async function getPaginatedProducts(options?: {
         query = query.order('retail_price', { ascending: false });
       } else if (options?.sortBy === 'power') {
         query = query.order('weight_kg', { ascending: false });
+      } else if (options?.sortBy === 'brand-asc') {
+        query = query.order('brand', { ascending: true }).order('name', { ascending: true });
+      } else if (options?.sortBy === 'brand-desc') {
+        query = query.order('brand', { ascending: false }).order('name', { ascending: true });
       } else {
         query = query.order('sl_no', { ascending: true, nullsFirst: false });
       }
@@ -164,6 +168,27 @@ export async function getPaginatedProducts(options?: {
     limit,
     totalPages: 1
   };
+}
+
+/**
+ * Fetch exact total number of published products in the Supabase backend.
+ */
+export async function getOverallProductCount(): Promise<number> {
+  if (isSupabaseConfigured && supabase) {
+    try {
+      const { count, error } = await supabase
+        .from('products')
+        .select('id', { count: 'exact', head: true })
+        .eq('is_published', true);
+
+      if (!error && count !== null) {
+        return count;
+      }
+    } catch (e) {
+      console.warn('Failed to fetch overall product count:', e);
+    }
+  }
+  return 0;
 }
 
 /**

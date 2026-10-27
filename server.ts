@@ -10,7 +10,8 @@ async function startServer() {
   const app = express();
   const PORT = 3000;
 
-  app.use(express.json());
+  app.use(express.json({ limit: '50mb' }));
+  app.use(express.urlencoded({ limit: '50mb', extended: true }));
 
   // Server-side Supabase Service Role Client (Never exposed to frontend bundle)
   const supabaseUrl = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '';
@@ -210,6 +211,38 @@ async function startServer() {
     }
   });
 
+  // Bulk update brand name across all products in Supabase
+  app.post('/api/admin/brands/update', async (req, res) => {
+    const adminClient = getAdminSupabase();
+    if (!adminClient) {
+      return res.status(500).json({ error: 'Supabase service role client not configured' });
+    }
+
+    try {
+      const { oldBrand, newBrand } = req.body;
+      if (!oldBrand || !newBrand || !newBrand.trim()) {
+        return res.status(400).json({ error: 'Old brand and new brand name are required' });
+      }
+
+      const cleanNewBrand = newBrand.trim();
+      const { data, error } = await adminClient
+        .from('products')
+        .update({ brand: cleanNewBrand, updated_at: new Date().toISOString() })
+        .ilike('brand', oldBrand.trim())
+        .select('id, sku, brand');
+
+      if (error) throw error;
+
+      res.json({
+        success: true,
+        count: data?.length ?? 0,
+        message: `Successfully updated brand from "${oldBrand}" to "${cleanNewBrand}" for ${data?.length ?? 0} products!`
+      });
+    } catch (err: any) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
   // Clear demo products from Supabase products table
   app.post('/api/admin/clear-demo-products', async (req, res) => {
     const adminClient = getAdminSupabase();
@@ -232,6 +265,151 @@ async function startServer() {
     }
   });
 
+  // Bulk import products into Supabase using service role in batches
+  app.post('/api/admin/products/bulk-import', async (req, res) => {
+    const adminClient = getAdminSupabase();
+    if (!adminClient) {
+      return res.status(500).json({ error: 'Supabase service role client not configured' });
+    }
+
+    try {
+      const { products } = req.body;
+      if (!Array.isArray(products) || products.length === 0) {
+        return res.status(400).json({ error: 'Array of products required for bulk import' });
+      }
+
+      // Helper to ensure all required categories exist in Supabase and return a lowercased name -> id Map
+      const ensureCategories = async (categoryNames: string[]): Promise<{ categoryMap: Map<string, string>; defaultCategoryId: string }> => {
+        const { data: existing } = await adminClient.from('categories').select('id, name, slug');
+        const categoryMap = new Map<string, string>();
+        
+        if (existing) {
+          existing.forEach((c: any) => {
+            categoryMap.set(c.name.toLowerCase().trim(), c.id);
+            if (c.slug) categoryMap.set(c.slug.toLowerCase().trim(), c.id);
+          });
+        }
+
+        const missingNames = new Set<string>();
+        categoryNames.forEach(rawName => {
+          const clean = (rawName || 'Power Tools').trim();
+          if (clean && !categoryMap.has(clean.toLowerCase())) {
+            missingNames.add(clean);
+          }
+        });
+
+        if (categoryMap.size === 0 && missingNames.size === 0) {
+          missingNames.add('Power Tools');
+        }
+
+        if (missingNames.size > 0) {
+          const newCategoryRows = Array.from(missingNames).map(name => {
+            const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '') || `cat-${Math.random().toString(36).substring(2, 7)}`;
+            return {
+              name,
+              slug,
+              description: `${name} industrial equipment & supplies`
+            };
+          });
+
+          const { data: inserted, error: insErr } = await adminClient
+            .from('categories')
+            .upsert(newCategoryRows, { onConflict: 'slug' })
+            .select('id, name, slug');
+
+          if (insErr) {
+            console.warn('Category creation warning:', insErr.message);
+          }
+
+          if (inserted) {
+            inserted.forEach((c: any) => {
+              categoryMap.set(c.name.toLowerCase().trim(), c.id);
+              if (c.slug) categoryMap.set(c.slug.toLowerCase().trim(), c.id);
+            });
+          }
+        }
+
+        let defaultCategoryId = Array.from(categoryMap.values())[0];
+        if (!defaultCategoryId) {
+          const { data: fallbackList } = await adminClient.from('categories').select('id').limit(1);
+          if (fallbackList && fallbackList.length > 0) {
+            defaultCategoryId = fallbackList[0].id;
+          } else {
+            const { data: emergency } = await adminClient
+              .from('categories')
+              .insert({ name: 'Power Tools', slug: 'power-tools', description: 'Power tools & equipment' })
+              .select('id')
+              .single();
+            if (emergency) {
+              defaultCategoryId = emergency.id;
+              categoryMap.set('power tools', defaultCategoryId);
+            }
+          }
+        }
+
+        return { categoryMap, defaultCategoryId };
+      };
+
+      // Extract all unique category names from payload
+      const categoryNames = products.map((p: any) => p.category || 'Power Tools');
+      const { categoryMap, defaultCategoryId } = await ensureCategories(categoryNames);
+
+      const rowsToUpsert = products.map((product: any) => {
+        const catName = (product.category || 'Power Tools').toLowerCase().trim();
+        const categoryId = categoryMap.get(catName) || defaultCategoryId;
+
+        return {
+          sku: product.sku.trim().toUpperCase(),
+          name: product.name,
+          brand: product.brand || 'INGCO',
+          category_id: categoryId,
+          subcategory: product.category || '',
+          retail_price: Number(product.retailPrice) || 0,
+          wholesale_price: Number(product.wholesalePrice) || Math.round((Number(product.retailPrice) || 0) * 0.85),
+          wholesale_moq: Number(product.wholesaleMoq) || 1,
+          inventory_count: Number(product.inventoryCount) || 25,
+          stock_status: product.stockStatus || 'in-stock',
+          depot_location: 'Central Depot - Spintex',
+          image_url: product.image || '',
+          gallery_images: product.galleryImages || (product.image ? [product.image] : []),
+          short_description: product.shortDescription || '',
+          full_description: product.fullDescription || '',
+          key_features: product.keyFeatures || ['Industrial Grade', 'Commercial Warranty'],
+          specs: product.specs || [],
+          certifications: ['CE', 'ISO 9001'],
+          warranty: '1-Year Commercial Warranty',
+          is_published: true,
+          updated_at: new Date().toISOString(),
+        };
+      });
+
+      // Upsert in batches of 100
+      let totalInserted = 0;
+      const batchSize = 100;
+      for (let i = 0; i < rowsToUpsert.length; i += batchSize) {
+        const batch = rowsToUpsert.slice(i, i + batchSize);
+        const { data, error } = await adminClient
+          .from('products')
+          .upsert(batch, { onConflict: 'sku' })
+          .select('id');
+
+        if (error) {
+          console.warn(`Batch ${i / batchSize + 1} upsert error:`, error.message);
+        } else if (data) {
+          totalInserted += data.length;
+        }
+      }
+
+      res.json({
+        success: true,
+        count: totalInserted,
+        message: `Successfully imported and synced ${totalInserted} products to Supabase catalog!`
+      });
+    } catch (err: any) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
   // Upsert/Save Product to Supabase using service role
   app.post('/api/admin/product/save', async (req, res) => {
     const adminClient = getAdminSupabase();
@@ -245,17 +423,24 @@ async function startServer() {
         return res.status(400).json({ error: 'Product SKU and details are required' });
       }
 
-      // Check if category exists or resolve category_id
-      let categoryId = null;
-      if (product.category) {
-        const { data: catData } = await adminClient
+      // Check or create category
+      const catName = product.category || 'Power Tools';
+      const { data: existingCats } = await adminClient.from('categories').select('id, name').ilike('name', catName).limit(1);
+      let categoryId = existingCats?.[0]?.id;
+
+      if (!categoryId) {
+        const slug = catName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '');
+        const { data: newCat } = await adminClient
           .from('categories')
+          .upsert({ name: catName, slug, description: `${catName} products` }, { onConflict: 'slug' })
           .select('id')
-          .ilike('name', product.category)
-          .limit(1);
-        if (catData && catData.length > 0) {
-          categoryId = catData[0].id;
-        }
+          .single();
+        categoryId = newCat?.id;
+      }
+
+      if (!categoryId) {
+        const { data: fallbackCat } = await adminClient.from('categories').select('id').limit(1);
+        categoryId = fallbackCat?.[0]?.id;
       }
 
       const rowPayload: Record<string, any> = {

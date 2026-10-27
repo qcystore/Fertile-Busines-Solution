@@ -2,7 +2,8 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { useQuote } from '../context/QuoteContext';
 import { CATEGORIES } from '../data/products';
 import { Product, QuoteStatus, WholesaleApplication } from '../types';
-import { verifyAdminAccess, getPaginatedProducts } from '../lib/supabase';
+import { verifyAdminAccess, getPaginatedProducts, getOverallProductCount } from '../lib/supabase';
+import { processProductCsv } from '../lib/csvParser';
 import { Pagination } from '../components/Pagination';
 import { 
   Package, 
@@ -88,7 +89,7 @@ export const AdminPage: React.FC = () => {
     return () => { isMounted = false; };
   }, [currentUser]);
 
-  const [activeTab, setActiveTab] = useState<'products' | 'quotes' | 'applications' | 'images' | 'users'>('products');
+  const [activeTab, setActiveTab] = useState<'products' | 'financials' | 'quotes' | 'applications' | 'images' | 'users'>('products');
 
   // Users Management State
   const [usersList, setUsersList] = useState<any[]>([]);
@@ -180,8 +181,13 @@ export const AdminPage: React.FC = () => {
   const [adminProductPageSize, setAdminProductPageSize] = useState<number>(25);
   const [adminProducts, setAdminProducts] = useState<Product[]>([]);
   const [adminTotalCount, setAdminTotalCount] = useState<number>(0);
+  const [overallCatalogCount, setOverallCatalogCount] = useState<number>(0);
   const [adminTotalPages, setAdminTotalPages] = useState<number>(1);
   const [isAdminProductsLoading, setIsAdminProductsLoading] = useState<boolean>(false);
+
+  useEffect(() => {
+    getOverallProductCount().then(setOverallCatalogCount).catch(() => {});
+  }, []);
 
   const fetchAdminProducts = async () => {
     setIsAdminProductsLoading(true);
@@ -227,6 +233,7 @@ export const AdminPage: React.FC = () => {
   const [matchingStrategy, setMatchingStrategy] = useState<'sku' | 'sequence'>('sku');
   const [isCsvModalOpen, setIsCsvModalOpen] = useState(false);
   const [csvText, setCsvText] = useState('');
+  const [csvBrandOverride, setCsvBrandOverride] = useState('Ingco');
   const [sqlModalOpen, setSqlModalOpen] = useState(false);
   const [generatedSql, setGeneratedSql] = useState('');
 
@@ -252,6 +259,61 @@ export const AdminPage: React.FC = () => {
 
   // Wholesale Applications State
   const [selectedAppDetail, setSelectedAppDetail] = useState<WholesaleApplication | null>(null);
+
+  // Brand Manager State
+  const [allBrands, setAllBrands] = useState<string[]>([]);
+  const [brandSearchQuery, setBrandSearchQuery] = useState('');
+  const [editingBrandName, setEditingBrandName] = useState<string | null>(null);
+  const [newBrandNameInput, setNewBrandNameInput] = useState('');
+  const [isBrandUpdating, setIsBrandUpdating] = useState(false);
+
+  // Extract unique brands from products list
+  useEffect(() => {
+    const brandsSet = new Set<string>();
+    productsList.forEach(p => {
+      if (p.brand && p.brand.trim()) brandsSet.add(p.brand.trim());
+    });
+    setAllBrands(Array.from(brandsSet).sort());
+  }, [productsList]);
+
+  const handleBulkUpdateBrand = async (oldBrand: string) => {
+    if (!newBrandNameInput || !newBrandNameInput.trim()) {
+      showToast('Please enter a new brand name', 'warning');
+      return;
+    }
+    const cleanNew = newBrandNameInput.trim();
+    if (cleanNew.toLowerCase() === oldBrand.toLowerCase()) {
+      setEditingBrandName(null);
+      return;
+    }
+
+    if (!window.confirm(`Are you sure you want to rename brand "${oldBrand}" to "${cleanNew}" across ALL matching products in Supabase?`)) {
+      return;
+    }
+
+    setIsBrandUpdating(true);
+    try {
+      const res = await fetch('/api/admin/brands/update', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ oldBrand, newBrand: cleanNew }),
+      });
+      const data = await res.json();
+      if (data.success) {
+        showToast(data.message, 'success');
+        setEditingBrandName(null);
+        setNewBrandNameInput('');
+        refreshProducts();
+        fetchAdminProducts();
+      } else {
+        showToast(data.error || 'Failed to update brand', 'warning');
+      }
+    } catch (err: any) {
+      showToast(err.message, 'warning');
+    } finally {
+      setIsBrandUpdating(false);
+    }
+  };
 
   // Filtered Products (fallback for matching tools)
   const filteredProducts = useMemo(() => {
@@ -525,93 +587,59 @@ export const AdminPage: React.FC = () => {
     showToast('Downloaded CSV Template with 3 Image Columns', 'success');
   };
 
-  // Parse CSV or TSV text uploaded or pasted by user
-  const handleParseCsv = (rawText: string) => {
+  const [isCsvImporting, setIsCsvImporting] = useState(false);
+
+
+
+  // Parse CSV or TSV text uploaded or pasted by user using RFC 4180 parser
+  const handleParseCsv = async (rawText: string) => {
     if (!rawText.trim()) return;
 
+    setIsCsvImporting(true);
+    showToast('Parsing CSV with multiline specs & feature extraction...', 'info');
+
     try {
-      const lines = rawText.trim().split(/\r?\n/).filter(line => line.trim().length > 0);
-      if (lines.length < 2) {
-        showToast('CSV must include header row and at least 1 product row', 'warning');
+      const parsed = processProductCsv(rawText);
+      if (parsed.products.length === 0) {
+        showToast('No valid product rows were found in the uploaded CSV', 'warning');
+        setIsCsvImporting(false);
         return;
       }
 
-      // Detect separator: tab or comma
-      const separator = lines[0].includes('\t') ? '\t' : ',';
-      
-      const newProducts: Product[] = [];
-      const updatedGalleries: Record<string, string[]> = { ...matchedGalleries };
-      const updatedImages: Record<string, string> = { ...matchedImages };
-
-      // Parse data rows
-      for (let i = 1; i < lines.length; i++) {
-        const line = lines[i];
-        // Split with quote support
-        const regex = separator === '\t' ? /\t/ : /,(?=(?:(?:[^"]*"){2})*[^"]*$)/;
-        const cols = line.split(regex).map(c => c.trim().replace(/^"|"$/g, '').replace(/""/g, '"'));
-
-        const sku = cols[0] || `SKU-${Date.now()}-${i}`;
-        const name = cols[1] || `Product ${sku}`;
-        const category = cols[2] || 'Generators & Site Power';
-        const retailPrice = parseFloat(cols[3]) || 1000;
-        const wholesalePrice = parseFloat(cols[4]) || Math.round(retailPrice * 0.85);
-        const wholesaleMoq = parseInt(cols[5], 10) || 2;
-        const inventoryCount = parseInt(cols[6], 10) || 10;
-        
-        // 3 image slots: cols[7], cols[8], cols[9]
-        const img1 = cols[7] || '';
-        const img2 = cols[8] || '';
-        const img3 = cols[9] || '';
-
-        const gallery = [img1, img2, img3].filter(Boolean);
-        const primaryImage = gallery[0] || '';
-
-        const productId = `prod-csv-${i}-${sku.toLowerCase().replace(/[^a-z0-9]/g, '')}`;
-
-        newProducts.push({
-          id: productId,
-          sku,
-          name,
-          brand: 'TOTAL',
-          category,
-          subcategory: '',
-          retailPrice,
-          wholesalePrice,
-          wholesaleTiers: [
-            { minQty: wholesaleMoq, pricePerUnit: wholesalePrice, discountPct: 15 },
-            { minQty: wholesaleMoq * 3, pricePerUnit: Math.round(wholesalePrice * 0.9), discountPct: 22 }
-          ],
-          wholesaleMoq,
-          inventoryCount,
-          stockStatus: inventoryCount > 0 ? 'in-stock' : 'low-stock',
-          depotLocation: 'Central Depot - Spintex',
-          image: primaryImage,
-          galleryImages: gallery,
-          shortDescription: `${name} with commercial warranty and depot dispatch.`,
-          fullDescription: `${name} engineered for industrial and site use.`,
-          keyFeatures: ['Heavy-Duty Industrial Build', 'Commercial Warranty', 'Ghana Depot Stock'],
-          specs: [{ label: 'Brand', value: 'TOTAL' }, { label: 'Model', value: sku }],
-          certifications: ['CE', 'ISO 9001'],
-          warranty: '1-Year Commercial Warranty',
-          leadTimeDays: 1,
-          weightKg: 25,
-          isPopular: i <= 4
+      if (csvBrandOverride.trim()) {
+        parsed.products.forEach(p => {
+          p.brand = csvBrandOverride.trim();
         });
-
-        if (gallery.length > 0) {
-          updatedGalleries[productId] = gallery;
-          updatedImages[productId] = primaryImage;
-        }
       }
 
-      setProductsList(newProducts);
-      setMatchedGalleries(updatedGalleries);
-      setMatchedImages(updatedImages);
+      showToast(`Extracted ${parsed.products.length} products! Syncing to Supabase database...`, 'info');
+
+      // Sync to Supabase in batches
+      try {
+        const res = await fetch('/api/admin/products/bulk-import', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ products: parsed.products }),
+        });
+        const data = await res.json();
+        if (data.success) {
+          showToast(`Successfully imported & synced ${data.count || parsed.products.length} products to Supabase!`, 'success');
+        } else {
+          showToast(`Extracted ${parsed.products.length} products (${data.error || 'Local update active'})`, 'info');
+        }
+      } catch (e) {
+        showToast(`Extracted ${parsed.products.length} products into active session`, 'info');
+      }
+
+      setProductsList(parsed.products);
       setIsCsvModalOpen(false);
       setCsvText('');
-      showToast(`Successfully imported ${newProducts.length} products with images!`, 'success');
+      fetchAdminProducts();
+      refreshProducts();
     } catch (err: any) {
       showToast(`CSV Parse Error: ${err.message}`, 'warning');
+    } finally {
+      setIsCsvImporting(false);
     }
   };
 
@@ -851,8 +879,8 @@ export const AdminPage: React.FC = () => {
               <span className="text-xs font-medium">Catalog Products</span>
               <Package className="w-4 h-4 text-amber-500" />
             </div>
-            <div className="text-2xl font-black text-slate-900">{productsList.length}</div>
-            <div className="text-[11px] text-slate-500 mt-0.5">Live database catalog</div>
+            <div className="text-2xl font-black text-slate-900">{overallCatalogCount > 0 ? overallCatalogCount.toLocaleString() : productsList.length}</div>
+            <div className="text-[11px] text-slate-500 mt-0.5">Live database catalog ({adminTotalCount} matching filter)</div>
           </div>
 
           <div className="bg-white p-4 rounded-xl border border-slate-200/80 shadow-2xs">
@@ -897,6 +925,18 @@ export const AdminPage: React.FC = () => {
           >
             <Package className="w-4 h-4" />
             <span>Master Catalog ({productsList.length})</span>
+          </button>
+
+          <button
+            onClick={() => setActiveTab('financials')}
+            className={`px-4 py-2.5 text-xs font-bold border-b-2 transition-colors whitespace-nowrap flex items-center gap-2 ${
+              activeTab === 'financials'
+                ? 'border-amber-500 text-amber-900 bg-amber-50/50'
+                : 'border-transparent text-slate-600 hover:text-slate-900 hover:border-slate-300'
+            }`}
+          >
+            <DollarSign className="w-4 h-4 text-emerald-600" />
+            <span>Financials & Orders</span>
           </button>
 
           <button
@@ -1027,8 +1067,12 @@ export const AdminPage: React.FC = () => {
                           {/* Picture & Name */}
                           <td className="py-3 px-4">
                             <div className="flex items-center gap-3">
-                              <div className="w-10 h-10 rounded-lg bg-slate-100 border border-slate-200 shrink-0 overflow-hidden">
-                                <img src={prod.image} alt={prod.name} className="w-full h-full object-cover" />
+                              <div className="w-10 h-10 rounded-lg bg-slate-100 border border-slate-200 shrink-0 overflow-hidden flex items-center justify-center">
+                                {prod.image && prod.image.trim() !== '' ? (
+                                  <img src={prod.image} alt={prod.name} className="w-full h-full object-cover" onError={(e) => { e.currentTarget.style.display = 'none'; }} />
+                                ) : (
+                                  <Package className="w-5 h-5 text-amber-500/80 stroke-[1.5]" />
+                                )}
                               </div>
                               <div className="min-w-0 max-w-xs">
                                 <div className="font-bold text-slate-900 truncate" title={prod.name}>
@@ -1292,6 +1336,139 @@ export const AdminPage: React.FC = () => {
           </div>
         )}
 
+        {/* TAB: FINANCIALS & CONFIRMED ORDERS */}
+        {activeTab === 'financials' && (
+          <div className="space-y-6">
+            
+            {/* Financial Overview Banner */}
+            <div className="bg-white p-5 rounded-xl border border-slate-200/90 shadow-2xs space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-10 h-10 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center justify-center text-emerald-600">
+                    <DollarSign className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h2 className="text-base font-bold text-slate-900">Financials & Confirmed Orders Ledger</h2>
+                    <p className="text-xs text-slate-500">Real-time revenue tracking, confirmed commercial orders, and payment terms ledger.</p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <span className="px-3 py-1 bg-emerald-50 text-emerald-800 border border-emerald-200 rounded-lg text-xs font-bold">
+                    Currency: GH₵ (Ghana Cedi)
+                  </span>
+                </div>
+              </div>
+
+              {/* Financial KPI Cards */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2">
+                <div className="bg-slate-50 p-4 rounded-xl border border-slate-200/80 space-y-1">
+                  <div className="text-xs text-slate-500 font-medium">Total Confirmed Revenue</div>
+                  <div className="text-xl sm:text-2xl font-black text-slate-900">
+                    GH₵ {submittedQuotes.reduce((acc, q) => acc + (q.estimatedTotal || 0), 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                  </div>
+                  <div className="text-[11px] text-emerald-700 font-semibold">Across {submittedQuotes.length} total RFQ submissions</div>
+                </div>
+
+                <div className="bg-slate-50 p-4 rounded-xl border border-slate-200/80 space-y-1">
+                  <div className="text-xs text-slate-500 font-medium">Confirmed Orders</div>
+                  <div className="text-xl sm:text-2xl font-black text-slate-900">
+                    {submittedQuotes.length}
+                  </div>
+                  <div className="text-[11px] text-blue-700 font-semibold">Active procurement orders</div>
+                </div>
+
+                <div className="bg-slate-50 p-4 rounded-xl border border-slate-200/80 space-y-1">
+                  <div className="text-xs text-slate-500 font-medium">Average Order Value</div>
+                  <div className="text-xl sm:text-2xl font-black text-slate-900">
+                    GH₵ {submittedQuotes.length > 0 ? (submittedQuotes.reduce((acc, q) => acc + (q.estimatedTotal || 0), 0) / submittedQuotes.length).toLocaleString('en-US', { minimumFractionDigits: 2 }) : '0.00'}
+                  </div>
+                  <div className="text-[11px] text-slate-500 font-semibold">Per institutional transaction</div>
+                </div>
+              </div>
+            </div>
+
+            {/* Confirmed Orders Ledger Table */}
+            <div className="bg-white rounded-xl border border-slate-200 shadow-2xs overflow-hidden">
+              <div className="p-4 border-b border-slate-200 bg-slate-50/70 flex items-center justify-between">
+                <div className="font-bold text-xs text-slate-900 uppercase tracking-wider">
+                  Confirmed Orders & Commercial Ledger ({submittedQuotes.length})
+                </div>
+                <div className="text-xs text-slate-500">
+                  Showing detailed breakdown of financial line items & payment terms
+                </div>
+              </div>
+
+              <div className="divide-y divide-slate-100">
+                {submittedQuotes.length === 0 ? (
+                  <div className="p-12 text-center text-slate-500 text-xs">
+                    No confirmed orders or RFQs recorded yet.
+                  </div>
+                ) : (
+                  submittedQuotes.map((quote) => (
+                    <div key={quote.id} className="p-4 sm:p-5 space-y-3 hover:bg-slate-50/50 transition-colors">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <span className="font-mono font-bold text-slate-900 text-sm">{quote.referenceNumber}</span>
+                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                              quote.status === 'quote_ready' ? 'bg-emerald-100 text-emerald-800' :
+                              quote.status === 'pending_review' ? 'bg-amber-100 text-amber-800' : 'bg-blue-100 text-blue-800'
+                            }`}>
+                              {quote.status.replace('_', ' ')}
+                            </span>
+                          </div>
+                          <div className="text-xs text-slate-500 mt-0.5">
+                            Client Company: <strong className="text-slate-800">{quote.companyName}</strong> ({quote.contactName}) • {new Date(quote.createdAt).toLocaleDateString()}
+                          </div>
+                        </div>
+
+                        <div className="text-right">
+                          <div className="text-xs text-slate-500">Order Amount</div>
+                          <div className="text-lg font-black text-slate-900">
+                            GH₵ {(quote.estimatedTotal || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs text-slate-600 bg-slate-50 p-3 rounded-lg">
+                        <div><span className="font-semibold text-slate-700">Jobsite:</span> {quote.jobsiteAddress}, {quote.city}</div>
+                        <div><span className="font-semibold text-slate-700">Payment Terms:</span> {quote.paymentTermsRequested}</div>
+                        <div><span className="font-semibold text-slate-700">Contact Phone:</span> {quote.phone}</div>
+                      </div>
+
+                      {/* Items */}
+                      <div>
+                        <div className="text-xs font-bold text-slate-700 mb-1">Line Items ({quote.items.length})</div>
+                        <div className="divide-y divide-slate-100 border border-slate-100 rounded-lg overflow-hidden bg-white text-xs">
+                          {quote.items.map((item, idx) => (
+                            <div key={idx} className="p-2.5 flex items-center justify-between">
+                              <div className="flex items-center gap-2">
+                                <span className="font-mono text-slate-400">#{idx + 1}</span>
+                                <div>
+                                  <div className="font-bold text-slate-900">{item.product.name}</div>
+                                  <div className="font-mono text-[10px] text-slate-500">{item.product.sku} • Brand: {item.product.brand || 'N/A'}</div>
+                                </div>
+                              </div>
+                              <div className="text-right">
+                                <span className="font-bold text-slate-800">{item.quantity} units</span> @ GH₵ {(item.unitPrice || item.product.retailPrice || 0).toFixed(2)}
+                                <div className="text-[11px] font-black text-slate-900">
+                                  Total: GH₵ {(item.quantity * (item.unitPrice || item.product.retailPrice || 0)).toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                                </div>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+
+          </div>
+        )}
+
         {/* TAB 4: EXCEL IMAGE MATCHER & ASSET SYNC */}
         {activeTab === 'images' && (
           <div className="space-y-5">
@@ -1517,11 +1694,12 @@ export const AdminPage: React.FC = () => {
                   </thead>
                   <tbody className="divide-y divide-slate-100">
                     {productsList.map((product, index) => {
-                      const gallery = matchedGalleries[product.id] || product.galleryImages || (product.image ? [product.image] : []);
-                      const photo1 = gallery[0] || (product.image || '');
-                      const photo2 = gallery[1] || '';
-                      const photo3 = gallery[2] || '';
-                      const photoCount = [photo1, photo2, photo3].filter(Boolean).length;
+                      const rawGallery = matchedGalleries[product.id] || product.galleryImages || (product.image ? [product.image] : []);
+                      const validPhotos = rawGallery.filter(url => typeof url === 'string' && url.trim() !== '');
+                      const photo1 = validPhotos[0] || (product.image && product.image.trim() !== '' ? product.image : '');
+                      const photo2 = validPhotos[1] || '';
+                      const photo3 = validPhotos[2] || '';
+                      const photoCount = [photo1, photo2, photo3].filter(p => typeof p === 'string' && p.trim() !== '').length;
                       const configuredExpected = rowImageCounts[product.id] !== undefined ? rowImageCounts[product.id] : 3;
 
                       return (
@@ -1926,12 +2104,12 @@ export const AdminPage: React.FC = () => {
                 <div className="flex items-center gap-2">
                   <FileSpreadsheet className="w-5 h-5 text-amber-600" />
                   <h3 className="text-base font-bold text-slate-900">
-                    Import Products & 3-Slot Image Spreadsheet
+                    Bulk Catalog Import & Extraction
                   </h3>
                 </div>
                 <button
                   onClick={() => setIsCsvModalOpen(false)}
-                  className="p-1 rounded-lg hover:bg-slate-100 text-slate-400 hover:text-slate-600"
+                  className="p-1 rounded-lg hover:bg-slate-100 text-slate-400 hover:text-slate-600 cursor-pointer"
                 >
                   <XCircle className="w-5 h-5" />
                 </button>
@@ -1939,8 +2117,25 @@ export const AdminPage: React.FC = () => {
 
               <div className="space-y-3 text-xs">
                 <p className="text-slate-600 leading-relaxed">
-                  Paste rows directly from Microsoft Excel or upload a <code className="bg-slate-100 px-1 py-0.5 rounded font-mono">.csv</code> file. Columns supported: <strong className="text-slate-800">SKU, Name, Category, Retail Price, Wholesale Price, MOQ, Stock, Image 1, Image 2, Image 3</strong>.
+                  Upload or paste your product catalog CSV. The system automatically recognizes multiline product specifications, auto-classifies equipment categories, calculates B2B wholesale tiers, and syncs all items directly into Supabase.
                 </p>
+
+                {/* Brand Name Override Input */}
+                <div>
+                  <label className="font-semibold text-slate-700 block mb-1">
+                    Brand Name for Uploaded Products:
+                  </label>
+                  <input
+                    type="text"
+                    value={csvBrandOverride}
+                    onChange={(e) => setCsvBrandOverride(e.target.value)}
+                    placeholder="e.g. Ingco, Bosch, DeWalt, Makita"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500 shadow-2xs"
+                  />
+                  <p className="text-[10px] text-slate-500 mt-1">
+                    This brand name will be assigned to all products imported from this CSV file.
+                  </p>
+                </div>
 
                 {/* Upload File Button */}
                 <div className="flex items-center justify-between bg-slate-50 p-3 rounded-lg border border-slate-200">
@@ -1975,7 +2170,7 @@ export const AdminPage: React.FC = () => {
                     rows={8}
                     value={csvText}
                     onChange={(e) => setCsvText(e.target.value)}
-                    placeholder="SKU,Product Name,Category,Retail Price,Wholesale Price,MOQ,Stock,Image 1,Image 2,Image 3"
+                    placeholder="SKU,Product name,Description & Features,Price&#10;ERCVC2121,Carbon steel welding electrode,&quot;Size: 2.5x350mm&#10;5kg/color box&quot;,175.0"
                     className="w-full p-2.5 border border-slate-300 rounded-lg font-mono text-[11px] text-slate-900 focus:outline-none focus:ring-1 focus:ring-amber-500"
                   />
                 </div>
@@ -1984,7 +2179,7 @@ export const AdminPage: React.FC = () => {
                   <button
                     type="button"
                     onClick={handleDownloadCsvTemplate}
-                    className="text-xs font-semibold text-amber-700 hover:text-amber-800"
+                    className="text-xs font-semibold text-amber-700 hover:text-amber-800 cursor-pointer"
                   >
                     Download Template Example
                   </button>
@@ -1993,17 +2188,24 @@ export const AdminPage: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => setIsCsvModalOpen(false)}
-                      className="px-3.5 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-lg transition-colors"
+                      className="px-3.5 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
                     >
                       Cancel
                     </button>
                     <button
                       type="button"
-                      disabled={!csvText.trim()}
+                      disabled={!csvText.trim() || isCsvImporting}
                       onClick={() => handleParseCsv(csvText)}
-                      className="px-4 py-2 text-xs font-bold text-slate-950 bg-amber-500 hover:bg-amber-400 disabled:opacity-50 rounded-lg transition-colors shadow-2xs"
+                      className="px-4 py-2 text-xs font-bold text-slate-950 bg-amber-500 hover:bg-amber-400 disabled:opacity-50 rounded-lg transition-colors shadow-2xs flex items-center gap-1.5 cursor-pointer"
                     >
-                      Process & Import Products
+                      {isCsvImporting ? (
+                        <>
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          <span>Extracting & Syncing...</span>
+                        </>
+                      ) : (
+                        <span>Process & Import Products</span>
+                      )}
                     </button>
                   </div>
                 </div>

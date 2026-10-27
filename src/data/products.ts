@@ -2,11 +2,16 @@ import { Product } from '../types';
 
 export const CATEGORIES = [
   'All Categories',
-  'Generators & Site Power',
-  'Water Pumps & Irrigation',
-  'Drainage & Submersible Pumps',
-  'Pressure Washers & Cleaning',
-  'Air Compressors & Pneumatics',
+  'Accessories & Consumables',
+  'Construction Equipment',
+  'Garden & Outdoor Tools',
+  'General Hardware & Tools',
+  'Hand Tools',
+  'Lighting & Flashlights',
+  'Measuring & Layout Tools',
+  'Power Tools & Cordless',
+  'Storage & Jobsite Equipment',
+  'Welding & Safety',
 ] as const;
 
 /**

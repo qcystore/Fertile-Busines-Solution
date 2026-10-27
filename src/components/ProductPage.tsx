@@ -22,7 +22,8 @@ import {
   PackageCheck,
   PhoneCall,
   Lock,
-  Boxes
+  Boxes,
+  Package
 } from 'lucide-react';
 
 export const ProductPage: React.FC = () => {
@@ -206,11 +207,17 @@ export const ProductPage: React.FC = () => {
                   }`}
                   aria-label={`View photo ${idx + 1} of ${allImages.length}`}
                 >
-                  <img 
-                    src={img} 
-                    alt={`${product.sku} angle ${idx + 1}`} 
-                    className="w-full h-full object-cover" 
-                  />
+                  {img && img.trim() !== '' ? (
+                    <img 
+                      src={img} 
+                      alt={`${product.sku} angle ${idx + 1}`} 
+                      className="w-full h-full object-cover" 
+                    />
+                  ) : (
+                    <div className="w-full h-full bg-slate-100 flex items-center justify-center">
+                      <Package className="w-4 h-4 text-slate-400" />
+                    </div>
+                  )}
                   <span className="absolute bottom-1 right-1 bg-slate-950/75 text-white text-[9px] font-bold px-1 rounded">
                     {idx + 1}
                   </span>
@@ -602,10 +609,11 @@ export const ProductPage: React.FC = () => {
             >
               <div className="space-y-2">
                 <div className="aspect-square bg-slate-100 rounded-lg overflow-hidden flex items-center justify-center p-2">
-                  <img 
+                  <ProductImage 
                     src={relProduct.image} 
-                    alt={relProduct.name} 
-                    referrerPolicy="no-referrer"
+                    alt={relProduct.name}
+                    category={relProduct.category}
+                    brand={relProduct.brand}
                     className="w-full h-full object-contain group-hover:scale-105 transition-transform"
                   />
                 </div>

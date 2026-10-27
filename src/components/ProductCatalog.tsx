@@ -4,7 +4,7 @@ import { Product } from '../types';
 import { ProductCard } from './ProductCard';
 import { Pagination } from './Pagination';
 import { useQuote } from '../context/QuoteContext';
-import { getPaginatedProducts, getDistinctBrands } from '../lib/supabase';
+import { getPaginatedProducts, getDistinctBrands, getOverallProductCount } from '../lib/supabase';
 import { motion } from 'motion/react';
 import { 
   Filter, 
@@ -37,7 +37,7 @@ export const ProductCatalog: React.FC = () => {
   } = useQuote();
 
   const [selectedBrand, setSelectedBrand] = useState<string>('All');
-  const [sortBy, setSortBy] = useState<'featured' | 'price-asc' | 'price-desc' | 'power'>('featured');
+  const [sortBy, setSortBy] = useState<'featured' | 'price-asc' | 'price-desc' | 'power' | 'brand-asc' | 'brand-desc'>('featured');
   const [brands, setBrands] = useState<string[]>(['All']);
 
   // Server-Side Pagination State
@@ -46,13 +46,15 @@ export const ProductCatalog: React.FC = () => {
   const [serverProducts, setServerProducts] = useState<Product[]>([]);
   const [totalCount, setTotalCount] = useState<number>(0);
   const [totalPages, setTotalPages] = useState<number>(1);
+  const [overallProductCount, setOverallProductCount] = useState<number>(0);
   const [isLoadingProducts, setIsLoadingProducts] = useState<boolean>(true);
 
   const catalogGridRef = useRef<HTMLDivElement>(null);
 
-  // Load distinct brands from Supabase
+  // Load distinct brands and total overall product count from Supabase
   useEffect(() => {
     getDistinctBrands().then(setBrands).catch(() => {});
+    getOverallProductCount().then(setOverallProductCount).catch(() => {});
   }, []);
 
   // Reset to page 1 whenever search, category, brand, or sort changes
@@ -129,31 +131,52 @@ export const ProductCatalog: React.FC = () => {
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
             
             {/* Main Hero Banner */}
-            <div className="lg:col-span-8 relative rounded-2xl overflow-hidden bg-gradient-to-br from-slate-950 via-slate-900 to-slate-800 border border-slate-800 min-h-[220px] sm:min-h-[260px] lg:min-h-[290px] shadow-sm">
-              {/* Subtle architectural grid pattern */}
+            <div className="lg:col-span-8 relative rounded-2xl overflow-hidden border border-slate-800 min-h-[360px] sm:min-h-[280px] md:min-h-[250px] lg:min-h-[230px] shadow-md group">
+              {/* Industrial Background Hero Image */}
+              <img 
+                src="https://images.unsplash.com/photo-1581092160607-ee22621dd758?auto=format&fit=crop&w=1600&q=80" 
+                alt="Industrial Heavy Equipment & Machinery" 
+                className="absolute inset-0 w-full h-full object-cover object-center group-hover:scale-105 transition-transform duration-700 ease-out"
+              />
+
+              {/* Gradient Overlay for Contrast & Text Legibility */}
+              <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/75 to-slate-950/20 pointer-events-none" />
+              <div className="absolute inset-0 bg-gradient-to-r from-slate-950/80 via-transparent to-transparent pointer-events-none" />
+
+              {/* Subtle Architectural Pattern */}
               <div 
-                className="absolute inset-0 opacity-[0.07]" 
+                className="absolute inset-0 opacity-[0.08] pointer-events-none" 
                 style={{ backgroundImage: 'radial-gradient(#ffffff 1px, transparent 1px)', backgroundSize: '16px 16px' }}
               />
-              <div className="absolute right-0 top-0 bottom-0 w-1/2 bg-gradient-to-l from-amber-500/10 to-transparent pointer-events-none" />
               
-              <div className="relative z-10 p-6 sm:p-8 md:p-10 h-full flex flex-col justify-center max-w-xl">
-                <h1 className="text-xl sm:text-2xl md:text-3xl font-extrabold text-white mb-2 md:mb-3 leading-tight tracking-tight">
+              {/* Live Inventory Counter Badge in Hero */}
+              {overallProductCount > 0 && (
+                <div className="absolute top-3 right-3 z-10">
+                  <span className="bg-slate-950/85 border border-slate-700/80 backdrop-blur-xs text-amber-400 text-[10px] sm:text-xs font-extrabold px-2.5 py-1 rounded-md shadow-xs flex items-center gap-1.5">
+                    <Package className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                    <span>{overallProductCount.toLocaleString()} Products in Catalog</span>
+                  </span>
+                </div>
+              )}
+
+              {/* Hero Content Aligned at Bottom */}
+              <div className="relative z-10 p-5 sm:p-6 md:p-7 h-full flex flex-col justify-end max-w-2xl min-h-[360px] sm:min-h-[280px] md:min-h-[250px] lg:min-h-[230px]">
+                <h1 className="text-xl sm:text-2xl lg:text-3xl font-extrabold text-white mb-2 md:mb-2.5 leading-tight tracking-tight drop-shadow-md">
                   Essential Equipment. Managed. Delivered.
                 </h1>
                 
-                <div className="pt-4 flex flex-wrap items-center gap-3 text-xs text-slate-300">
-                  <span className="flex items-center gap-1.5 font-medium">
-                    <CheckCircle2 className="w-3.5 h-3.5 text-amber-400" />
-                    Tiered B2B Rates
+                <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs sm:text-sm font-bold text-slate-100 drop-shadow-md">
+                  <span className="flex items-center gap-1.5">
+                    <CheckCircle2 className="w-4 h-4 text-amber-400 shrink-0" />
+                    <span>Tiered B2B Rates</span>
                   </span>
-                  <span className="flex items-center gap-1.5 font-medium">
-                    <CheckCircle2 className="w-3.5 h-3.5 text-amber-400" />
-                    Instant Proforma RFQs
+                  <span className="flex items-center gap-1.5">
+                    <CheckCircle2 className="w-4 h-4 text-amber-400 shrink-0" />
+                    <span>Instant Proforma RFQs</span>
                   </span>
-                  <span className="flex items-center gap-1.5 font-medium">
-                    <CheckCircle2 className="w-3.5 h-3.5 text-amber-400" />
-                    Depot Stock Dispatch
+                  <span className="flex items-center gap-1.5">
+                    <CheckCircle2 className="w-4 h-4 text-amber-400 shrink-0" />
+                    <span>Depot Stock Dispatch</span>
                   </span>
                 </div>
               </div>
@@ -169,12 +192,12 @@ export const ProductCatalog: React.FC = () => {
                   </div>
                   <h2 className="text-xl font-bold text-slate-800">What to explore now</h2>
                 </div>
-                {totalCount > 0 && (
+                {(totalCount > 0 || overallProductCount > 0) && (
                   <button
                     onClick={() => { setSelectedCategory('All Categories'); setCurrentView('all-products'); }}
                     className="text-xs font-bold text-amber-700 hover:text-amber-900 hover:underline flex items-center gap-1 shrink-0"
                   >
-                    <span>All Products</span>
+                    <span>All Products ({overallProductCount > 0 ? overallProductCount.toLocaleString() : totalCount.toLocaleString()})</span>
                     <ArrowRight className="w-3.5 h-3.5" />
                   </button>
                 )}
@@ -335,6 +358,8 @@ export const ProductCatalog: React.FC = () => {
                 className="bg-slate-50 border border-slate-300 rounded-md px-2 py-1 text-xs text-slate-800 font-semibold focus:outline-none focus:ring-2 focus:ring-amber-500 cursor-pointer"
               >
                 <option value="featured">Featured & Popular</option>
+                <option value="brand-asc">Brand: A to Z</option>
+                <option value="brand-desc">Brand: Z to A</option>
                 <option value="price-asc">Price: Low to High</option>
                 <option value="price-desc">Price: High to Low</option>
                 <option value="power">Heavy Rating</option>
