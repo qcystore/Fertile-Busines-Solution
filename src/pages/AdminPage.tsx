@@ -68,8 +68,9 @@ export const AdminPage: React.FC = () => {
       if (!currentUser) {
         if (isMounted) {
           setIsAuthorizedAdmin(false);
-          setAuthError('You must sign in with an authorized Administrator account to access operations.');
           setAuthChecking(false);
+          showToast('Access Restricted: Please sign in with an Administrator account', 'warning');
+          navigateTo('catalog');
         }
         return;
       }
@@ -79,7 +80,8 @@ export const AdminPage: React.FC = () => {
       if (isMounted) {
         setIsAuthorizedAdmin(res.isAdmin);
         if (!res.isAdmin) {
-          setAuthError(res.error || 'Your account does not have administrator privileges in Supabase (is_admin = true or role = admin required).');
+          showToast('Access Restricted: Administrator privileges required', 'warning');
+          navigateTo('catalog');
         }
         setAuthChecking(false);
       }
@@ -753,66 +755,7 @@ export const AdminPage: React.FC = () => {
   }
 
   if (!isAuthorizedAdmin) {
-    return (
-      <div className="w-full min-h-[70vh] flex flex-col items-center justify-center py-16 px-4">
-        <div className="max-w-md w-full bg-white rounded-2xl border border-rose-200/90 shadow-xl p-6 sm:p-8 space-y-6 text-center animate-fadeIn">
-          <div className="w-16 h-16 rounded-2xl bg-rose-50 border border-rose-200 flex items-center justify-center mx-auto text-rose-600 shadow-sm">
-            <ShieldAlert className="w-8 h-8 text-rose-600" />
-          </div>
-
-          <div className="space-y-2">
-            <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-rose-100 text-rose-800 border border-rose-200">
-              Access Restricted
-            </span>
-            <h1 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight">
-              Administrator Privileges Required
-            </h1>
-            <p className="text-xs text-slate-600 leading-relaxed">
-              {authError || 'Access to the operations dashboard is strictly restricted. Only users with is_admin = true or role = admin in Supabase are permitted.'}
-            </p>
-          </div>
-
-          {/* Account Details Box */}
-          <div className="bg-slate-50 rounded-xl p-4 border border-slate-200 text-left space-y-2 text-xs">
-            <div className="flex items-center justify-between text-slate-500">
-              <span>Current Account:</span>
-              <strong className="text-slate-900 font-mono text-[11px]">{currentUser?.email || 'Not Signed In'}</strong>
-            </div>
-            <div className="flex items-center justify-between text-slate-500">
-              <span>Assigned Role:</span>
-              <span className="px-2 py-0.5 rounded bg-slate-200 text-slate-800 font-semibold text-[10px] uppercase">
-                {currentUser?.role || 'None'}
-              </span>
-            </div>
-            <div className="flex items-center justify-between text-slate-500">
-              <span>Admin Verified:</span>
-              <span className="font-bold text-rose-600 text-[11px]">Denied (is_admin = false)</span>
-            </div>
-          </div>
-
-          {/* Action Buttons */}
-          <div className="flex flex-col sm:flex-row gap-2.5 pt-2">
-            <button
-              onClick={() => navigateTo('login')}
-              className="flex-1 py-2.5 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition-colors shadow-sm flex items-center justify-center gap-2 cursor-pointer"
-            >
-              <Lock className="w-3.5 h-3.5" />
-              <span>Sign In as Admin</span>
-            </button>
-            <button
-              onClick={() => navigateTo('catalog')}
-              className="flex-1 py-2.5 px-4 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold transition-colors border border-slate-200 cursor-pointer"
-            >
-              Return to Storefront
-            </button>
-          </div>
-
-          <div className="pt-2 border-t border-slate-100 text-[11px] text-slate-400">
-            Note: Administrators must be registered in your Supabase project with <code className="text-slate-600 font-mono bg-slate-100 px-1 py-0.5 rounded">is_admin: true</code> or <code className="text-slate-600 font-mono bg-slate-100 px-1 py-0.5 rounded">role: 'admin'</code>.
-          </div>
-        </div>
-      </div>
-    );
+    return null;
   }
 
   return (
