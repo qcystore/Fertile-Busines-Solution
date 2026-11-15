@@ -5,6 +5,7 @@ import { Product, QuoteStatus, WholesaleApplication } from '../types';
 import { verifyAdminAccess, getPaginatedProducts, getOverallProductCount } from '../lib/supabase';
 import { processProductCsv } from '../lib/csvParser';
 import { Pagination } from '../components/Pagination';
+import { uploadToCloudinary } from '../lib/cloudinary';
 import { 
   Package, 
   FileText, 
@@ -42,7 +43,8 @@ import {
   UserCheck,
   ShieldAlert,
   Lock,
-  Loader2
+  Loader2,
+  Settings
 } from 'lucide-react';
 
 export const AdminPage: React.FC = () => {
@@ -238,6 +240,7 @@ export const AdminPage: React.FC = () => {
   const [csvBrandOverride, setCsvBrandOverride] = useState('Ingco');
   const [sqlModalOpen, setSqlModalOpen] = useState(false);
   const [generatedSql, setGeneratedSql] = useState('');
+
 
   // New Product Form State
   const [newProductForm, setNewProductForm] = useState({
@@ -496,10 +499,19 @@ export const AdminPage: React.FC = () => {
   };
 
   // Upload/Replace photo in a specific slot (Slot 0 = Hero, Slot 1 = Angle, Slot 2 = Specs)
-  const handleSlotImageUpload = (productId: string, slotIndex: number, files: FileList | File[]) => {
+  const handleSlotImageUpload = async (productId: string, slotIndex: number, files: FileList | File[]) => {
     const fileArray = Array.from(files);
     if (fileArray.length === 0) return;
-    const previewUrl = URL.createObjectURL(fileArray[0]);
+    const file = fileArray[0];
+
+    showToast('Uploading image to Cloudinary...', 'info');
+    let imageUrl = URL.createObjectURL(file);
+    try {
+      imageUrl = await uploadToCloudinary(file);
+      showToast('Successfully uploaded image to Cloudinary!', 'success');
+    } catch (err: any) {
+      showToast(`Cloudinary upload note: ${err.message}. Using local preview.`, 'warning');
+    }
 
     setProductsList(prev => prev.map(p => {
       if (p.id === productId) {
@@ -507,9 +519,9 @@ export const AdminPage: React.FC = () => {
         while (currentGallery.length <= slotIndex) {
           currentGallery.push('');
         }
-        currentGallery[slotIndex] = previewUrl;
+        currentGallery[slotIndex] = imageUrl;
         const validGallery = currentGallery.filter(Boolean);
-        const primaryImg = validGallery[0] || previewUrl;
+        const primaryImg = validGallery[0] || imageUrl;
 
         setMatchedImages(m => ({ ...m, [productId]: primaryImg }));
         setMatchedGalleries(g => ({ ...g, [productId]: validGallery }));
@@ -1447,6 +1459,7 @@ export const AdminPage: React.FC = () => {
                   <FileSpreadsheet className="w-3.5 h-3.5 text-amber-600" />
                   <span>Import Spreadsheet / CSV</span>
                 </button>
+
                 <button
                   type="button"
                   onClick={handleGenerateSqlUpdates}
@@ -2460,6 +2473,8 @@ export const AdminPage: React.FC = () => {
             </form>
           </div>
         )}
+
+
 
       </div>
     </div>

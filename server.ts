@@ -29,6 +29,52 @@ async function startServer() {
     res.json({ status: 'ok' });
   });
 
+  // Keep-alive endpoint with DDoS / spam protection and 12-hour cooldown
+  let lastPingTimestamp = 0;
+  const COOLDOWN_MS = 12 * 60 * 60 * 1000;
+
+  app.get('/api/keep-alive', async (req, res) => {
+    try {
+      const now = Date.now();
+      const elapsed = now - lastPingTimestamp;
+
+      // Set Vercel Edge Cache headers (12 hours = 43200 seconds)
+      res.setHeader('Cache-Control', 'public, s-maxage=43200, stale-while-revalidate=60');
+
+      if (elapsed < COOLDOWN_MS && lastPingTimestamp > 0) {
+        return res.status(200).json({
+          ok: true,
+          cached: true,
+          timestamp: new Date().toISOString(),
+        });
+      }
+
+      const client = getAdminSupabase() || createClient(supabaseUrl, process.env.VITE_SUPABASE_ANON_KEY || '');
+      if (!supabaseUrl) {
+        return res.status(500).json({ ok: false });
+      }
+
+      const { error } = await client
+        .from('products')
+        .select('id', { count: 'exact', head: true })
+        .limit(1);
+
+      if (error) {
+        return res.status(500).json({ ok: false });
+      }
+
+      lastPingTimestamp = now;
+
+      return res.status(200).json({
+        ok: true,
+        cached: false,
+        timestamp: new Date().toISOString(),
+      });
+    } catch (err) {
+      return res.status(500).json({ ok: false });
+    }
+  });
+
   // Check Admin Supabase Status
   app.get('/api/admin/status', async (req, res) => {
     const hasServiceKey = Boolean(serviceRoleKey);
