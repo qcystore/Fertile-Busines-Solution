@@ -465,20 +465,20 @@ async function startServer() {
 
     try {
       const { product } = req.body;
-      if (!product || !product.sku) {
-        return res.status(400).json({ error: 'Product SKU and details are required' });
+      if (!product || !product.sku || !product.name) {
+        return res.status(400).json({ error: 'Product SKU and name are required' });
       }
 
       // Check or create category
-      const catName = product.category || 'Power Tools';
+      const catName = product.category || 'Power Tools & Cordless';
       const { data: existingCats } = await adminClient.from('categories').select('id, name').ilike('name', catName).limit(1);
       let categoryId = existingCats?.[0]?.id;
 
       if (!categoryId) {
-        const slug = catName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '');
+        const slug = catName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '') || `cat-${Date.now()}`;
         const { data: newCat } = await adminClient
           .from('categories')
-          .upsert({ name: catName, slug, description: `${catName} products` }, { onConflict: 'slug' })
+          .upsert({ id: `cat-${slug}`, name: catName, slug, description: `${catName} products` }, { onConflict: 'slug' })
           .select('id')
           .single();
         categoryId = newCat?.id;
@@ -489,41 +489,100 @@ async function startServer() {
         categoryId = fallbackCat?.[0]?.id;
       }
 
+      const galleryImages = Array.isArray(product.galleryImages)
+        ? product.galleryImages.filter((u: unknown) => typeof u === 'string' && u.trim() !== '')
+        : (product.image ? [product.image] : []);
+
+      const primaryImage = (product.image && String(product.image).trim()) || galleryImages[0] || '';
+
       const rowPayload: Record<string, any> = {
         sku: product.sku.trim().toUpperCase(),
-        name: product.name,
-        brand: product.brand || 'TOTAL',
+        name: product.name.trim(),
+        brand: (product.brand || 'TOTAL').trim(),
         category_id: categoryId,
         subcategory: product.subcategory || '',
         retail_price: Number(product.retailPrice) || 0,
         wholesale_price: Number(product.wholesalePrice) || 0,
-        wholesale_moq: Number(product.wholesaleMoq) || 1,
-        inventory_count: Number(product.inventoryCount) || 0,
+        wholesale_moq: Math.max(1, Number(product.wholesaleMoq) || 1),
+        inventory_count: Math.max(0, Number(product.inventoryCount) || 0),
         stock_status: product.stockStatus || 'in-stock',
         depot_location: product.depotLocation || 'Central Depot - Spintex',
-        image_url: product.image || '',
-        gallery_images: product.galleryImages || (product.image ? [product.image] : []),
+        image_url: primaryImage,
+        gallery_images: galleryImages,
         short_description: product.shortDescription || '',
         full_description: product.fullDescription || '',
-        key_features: product.keyFeatures || ['Industrial Grade', 'Commercial Warranty'],
-        specs: product.specs || [],
-        certifications: product.certifications || ['CE', 'ISO 9001'],
+        key_features: Array.isArray(product.keyFeatures) ? product.keyFeatures.filter((f: string) => f.trim() !== '') : ['Industrial Grade', 'Commercial Warranty'],
+        specs: Array.isArray(product.specs) ? product.specs.filter((s: any) => s && s.label && s.value) : [],
+        certifications: Array.isArray(product.certifications) ? product.certifications : ['CE', 'ISO 9001'],
         warranty: product.warranty || '1-Year Commercial Warranty',
+        lead_time_days: Math.max(0, Number(product.leadTimeDays) || 1),
+        weight_kg: Number(product.weightKg) || 0,
+        is_popular: Boolean(product.isPopular),
         is_published: true,
         updated_at: new Date().toISOString(),
       };
 
-      if (product.id && !product.id.startsWith('prod-user-') && !product.id.startsWith('prod-csv-')) {
-        rowPayload.id = product.id;
+      const isExistingDbProduct = Boolean(
+        product.id &&
+        typeof product.id === 'string' &&
+        !product.id.startsWith('prod-user-') &&
+        !product.id.startsWith('prod-csv-')
+      );
+
+      let savedData;
+      if (isExistingDbProduct) {
+        const { data, error } = await adminClient
+          .from('products')
+          .update(rowPayload)
+          .eq('id', product.id)
+          .select();
+
+        if (error) throw error;
+        if (data && data.length > 0) {
+          savedData = data[0];
+        }
       }
 
-      const { data, error } = await adminClient
-        .from('products')
-        .upsert(rowPayload, { onConflict: 'sku' })
-        .select();
+      if (!savedData) {
+        const { data, error } = await adminClient
+          .from('products')
+          .upsert(rowPayload, { onConflict: 'sku' })
+          .select();
 
+        if (error) throw error;
+        savedData = data?.[0];
+      }
+
+      res.json({ success: true, product: savedData });
+    } catch (err: any) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  // Delete single product from Supabase products table
+  app.post('/api/admin/product/delete', async (req, res) => {
+    const adminClient = getAdminSupabase();
+    if (!adminClient) {
+      return res.status(500).json({ error: 'Supabase service role client not configured' });
+    }
+
+    try {
+      const { id, sku } = req.body;
+      if (!id && !sku) {
+        return res.status(400).json({ error: 'Product id or sku is required' });
+      }
+
+      let query = adminClient.from('products').delete();
+      if (id) {
+        query = query.eq('id', id);
+      } else {
+        query = query.eq('sku', String(sku).trim().toUpperCase());
+      }
+
+      const { data, error } = await query.select('id, sku');
       if (error) throw error;
-      res.json({ success: true, product: data?.[0] });
+
+      res.json({ success: true, deletedCount: data?.length ?? 0 });
     } catch (err: any) {
       res.status(500).json({ error: err.message });
     }

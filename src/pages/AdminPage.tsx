@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { useQuote } from '../context/QuoteContext';
 import { CATEGORIES } from '../data/products';
-import { Product, QuoteStatus, WholesaleApplication } from '../types';
+import { Product, WholesaleApplication } from '../types';
 import { verifyAdminAccess, getPaginatedProducts, getOverallProductCount } from '../lib/supabase';
 import { processProductCsv } from '../lib/csvParser';
 import { Pagination } from '../components/Pagination';
@@ -13,38 +13,21 @@ import {
   Search, 
   Plus, 
   CheckCircle2, 
-  Clock, 
-  AlertCircle, 
   Edit3, 
-  Eye, 
-  ExternalLink, 
   Check, 
   Image as ImageIcon, 
   DollarSign, 
   ArrowUpRight, 
-  Filter, 
   RefreshCw, 
   Building2, 
   FileCheck, 
   XCircle, 
-  HelpCircle, 
-  ChevronRight, 
   Upload, 
-  Download, 
   FileSpreadsheet, 
-  FolderArchive, 
-  Truck, 
   Trash2, 
-  X, 
-  Copy, 
-  Layers, 
   ShieldCheck, 
   Shield, 
-  UserCheck,
-  ShieldAlert,
-  Lock,
-  Loader2,
-  Settings
+  Loader2
 } from 'lucide-react';
 
 export const AdminPage: React.FC = () => {
@@ -61,7 +44,6 @@ export const AdminPage: React.FC = () => {
   // Admin Access Verification against Supabase
   const [authChecking, setAuthChecking] = useState(true);
   const [isAuthorizedAdmin, setIsAuthorizedAdmin] = useState(false);
-  const [authError, setAuthError] = useState<string | null>(null);
 
   useEffect(() => {
     let isMounted = true;
@@ -93,7 +75,7 @@ export const AdminPage: React.FC = () => {
     return () => { isMounted = false; };
   }, [currentUser]);
 
-  const [activeTab, setActiveTab] = useState<'products' | 'financials' | 'quotes' | 'applications' | 'images' | 'users'>('products');
+  const [activeTab, setActiveTab] = useState<'products' | 'edit-product' | 'financials' | 'quotes' | 'applications' | 'users'>('products');
 
   // Users Management State
   const [usersList, setUsersList] = useState<any[]>([]);
@@ -157,22 +139,6 @@ export const AdminPage: React.FC = () => {
     }
   };
 
-  const handleClearAllProducts = async () => {
-    if (!window.confirm('WARNING: Are you sure you want to delete ALL products currently in Supabase?')) return;
-    try {
-      const res = await fetch('/api/admin/clear-all-products', { method: 'POST' });
-      const data = await res.json();
-      if (data.success) {
-        showToast(`All products deleted from Supabase. Ready for fresh import!`, 'success');
-        refreshProducts();
-      } else {
-        showToast(data.error || 'Failed to clear products', 'warning');
-      }
-    } catch (err: any) {
-      showToast(err.message, 'warning');
-    }
-  };
-
   // Products State & Server-Side Pagination
   const [productsList, setProductsList] = useState<Product[]>(products);
   const [productSearch, setProductSearch] = useState('');
@@ -225,29 +191,25 @@ export const AdminPage: React.FC = () => {
     setProductsList(products);
   }, [products]);
 
-  // Image Matching State (supports multiple photos per product row)
-  const [matchedImages, setMatchedImages] = useState<Record<string, string>>({});
-  const [matchedGalleries, setMatchedGalleries] = useState<Record<string, string[]>>({});
-  const [bulkMatchLogs, setBulkMatchLogs] = useState<Array<{ name: string; sku?: string; status: 'matched' | 'unmatched'; reason: string }>>([]);
-  const [isMatchingPending, setIsMatchingPending] = useState(false);
-  const [copiedImageSql, setCopiedImageSql] = useState(false);
-
-  // Variable images per row configuration (supports 3, 2, 1, or 0 images per product)
-  const [rowImageCounts, setRowImageCounts] = useState<Record<string, number>>({});
-  const [matchingStrategy, setMatchingStrategy] = useState<'sku' | 'sequence'>('sku');
   const [isCsvModalOpen, setIsCsvModalOpen] = useState(false);
   const [csvText, setCsvText] = useState('');
   const [csvBrandOverride, setCsvBrandOverride] = useState('Ingco');
-  const [sqlModalOpen, setSqlModalOpen] = useState(false);
-  const [generatedSql, setGeneratedSql] = useState('');
+  const [isSavingProduct, setIsSavingProduct] = useState(false);
+  const [isDeletingProduct, setIsDeletingProduct] = useState(false);
+  const [isUploadingEditImage, setIsUploadingEditImage] = useState(false);
+  const [isUploadingNewImage, setIsUploadingNewImage] = useState(false);
 
+  const openProductEditor = (prod: Product) => {
+    setEditingProduct({ ...prod });
+    setActiveTab('edit-product');
+  };
 
   // New Product Form State
   const [newProductForm, setNewProductForm] = useState({
     sku: '',
     name: '',
     brand: '',
-    category: 'Generators & Site Power',
+    category: 'Power Tools & Cordless',
     retailPrice: 0,
     wholesalePrice: 0,
     wholesaleMoq: 1,
@@ -259,78 +221,6 @@ export const AdminPage: React.FC = () => {
 
   // Quote Management State
   const [quoteStatusFilter, setQuoteStatusFilter] = useState<string>('all');
-  const [selectedQuoteDetail, setSelectedQuoteDetail] = useState<any | null>(null);
-  const [assignedEngineerInput, setAssignedEngineerInput] = useState('');
-
-  // Wholesale Applications State
-  const [selectedAppDetail, setSelectedAppDetail] = useState<WholesaleApplication | null>(null);
-
-  // Brand Manager State
-  const [allBrands, setAllBrands] = useState<string[]>([]);
-  const [brandSearchQuery, setBrandSearchQuery] = useState('');
-  const [editingBrandName, setEditingBrandName] = useState<string | null>(null);
-  const [newBrandNameInput, setNewBrandNameInput] = useState('');
-  const [isBrandUpdating, setIsBrandUpdating] = useState(false);
-
-  // Extract unique brands from products list
-  useEffect(() => {
-    const brandsSet = new Set<string>();
-    productsList.forEach(p => {
-      if (p.brand && p.brand.trim()) brandsSet.add(p.brand.trim());
-    });
-    setAllBrands(Array.from(brandsSet).sort());
-  }, [productsList]);
-
-  const handleBulkUpdateBrand = async (oldBrand: string) => {
-    if (!newBrandNameInput || !newBrandNameInput.trim()) {
-      showToast('Please enter a new brand name', 'warning');
-      return;
-    }
-    const cleanNew = newBrandNameInput.trim();
-    if (cleanNew.toLowerCase() === oldBrand.toLowerCase()) {
-      setEditingBrandName(null);
-      return;
-    }
-
-    if (!window.confirm(`Are you sure you want to rename brand "${oldBrand}" to "${cleanNew}" across ALL matching products in Supabase?`)) {
-      return;
-    }
-
-    setIsBrandUpdating(true);
-    try {
-      const res = await fetch('/api/admin/brands/update', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ oldBrand, newBrand: cleanNew }),
-      });
-      const data = await res.json();
-      if (data.success) {
-        showToast(data.message, 'success');
-        setEditingBrandName(null);
-        setNewBrandNameInput('');
-        refreshProducts();
-        fetchAdminProducts();
-      } else {
-        showToast(data.error || 'Failed to update brand', 'warning');
-      }
-    } catch (err: any) {
-      showToast(err.message, 'warning');
-    } finally {
-      setIsBrandUpdating(false);
-    }
-  };
-
-  // Filtered Products (fallback for matching tools)
-  const filteredProducts = useMemo(() => {
-    return productsList.filter(p => {
-      const matchCat = categoryFilter === 'All Categories' || p.category === categoryFilter;
-      const matchSearch = 
-        p.name.toLowerCase().includes(productSearch.toLowerCase()) ||
-        p.sku.toLowerCase().includes(productSearch.toLowerCase()) ||
-        p.brand.toLowerCase().includes(productSearch.toLowerCase());
-      return matchCat && matchSearch;
-    });
-  }, [productsList, categoryFilter, productSearch]);
 
   // Filtered Quotes
   const filteredQuotes = useMemo(() => {
@@ -338,252 +228,128 @@ export const AdminPage: React.FC = () => {
     return submittedQuotes.filter(q => q.status === quoteStatusFilter);
   }, [submittedQuotes, quoteStatusFilter]);
 
-  // Update Product Price / Stock Inline (Supabase + Local State)
+  // Update Full Product Details (Supabase + Local State)
   const handleUpdateProduct = async (updated: Product) => {
+    if (!updated.sku.trim() || !updated.name.trim()) {
+      showToast('Model SKU and Product Title are required', 'warning');
+      return;
+    }
+
+    setIsSavingProduct(true);
     try {
+      const cleanedProduct: Product = {
+        ...updated,
+        sku: updated.sku.trim().toUpperCase(),
+        name: updated.name.trim(),
+        brand: updated.brand.trim() || 'TOTAL',
+        retailPrice: Number(updated.retailPrice) || 0,
+        wholesalePrice: Number(updated.wholesalePrice) || 0,
+        wholesaleMoq: Math.max(1, Number(updated.wholesaleMoq) || 1),
+        inventoryCount: Math.max(0, Number(updated.inventoryCount) || 0),
+        leadTimeDays: Math.max(0, Number(updated.leadTimeDays) || 1),
+        weightKg: Number(updated.weightKg) || 0,
+        galleryImages: (updated.galleryImages || []).filter((url) => url && url.trim() !== ''),
+        keyFeatures: (updated.keyFeatures || []).map((f) => f.trim()).filter(Boolean),
+        specs: (updated.specs || []).filter((s) => s.label.trim() && s.value.trim()),
+        certifications: (updated.certifications || []).map((c) => c.trim()).filter(Boolean),
+      };
+
       const res = await fetch('/api/admin/product/save', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ product: updated }),
+        body: JSON.stringify({ product: cleanedProduct }),
       });
       const data = await res.json();
-      if (data.success) {
-        showToast(`Updated ${updated.sku} successfully in Supabase`, 'success');
+
+      if (res.ok && data.success) {
+        const savedProduct: Product = {
+          ...cleanedProduct,
+          id: data.product?.id || cleanedProduct.id,
+        };
+        showToast(`Saved changes to ${savedProduct.sku} in Supabase`, 'success');
+        setAdminProducts((prev) => prev.map((p) => (p.id === updated.id ? savedProduct : p)));
+        setProductsList((prev) => prev.map((p) => (p.id === updated.id ? savedProduct : p)));
+        setEditingProduct(savedProduct);
+        fetchAdminProducts();
+        refreshProducts();
       } else {
-        showToast(`Updated ${updated.sku} locally`, 'info');
+        showToast(data.error || `Failed to save ${cleanedProduct.sku} to Supabase`, 'warning');
       }
     } catch (err: any) {
-      showToast(`Updated ${updated.sku} locally`, 'info');
+      showToast(`Error saving product: ${err.message}`, 'warning');
+    } finally {
+      setIsSavingProduct(false);
     }
-    setEditingProduct(null);
-    fetchAdminProducts();
-    refreshProducts();
   };
 
-  // Auto-Match Extracted Excel Images (supports multiple photos per product row)
-  const handleBulkImageUpload = (files: FileList | File[]) => {
-    const fileArray = Array.from(files);
-    if (fileArray.length === 0) return;
-
-    setIsMatchingPending(true);
-    const newMatched: Record<string, string> = { ...matchedImages };
-    const newGalleries: Record<string, string[]> = { ...matchedGalleries };
-    const logs: Array<{ name: string; sku?: string; status: 'matched' | 'unmatched'; reason: string }> = [];
-    let matchedCount = 0;
-
-    // Check if user is using sequence distribution for raw unzipped Excel media (image1.png... imageN.png)
-    const sequentialFiles = fileArray.filter(f => /image(\d+)/i.test(f.name));
-
-    if (matchingStrategy === 'sequence' && sequentialFiles.length > 0) {
-      // Sort sequential files: image1, image2, image3...
-      const sortedSeq = [...sequentialFiles].sort((a, b) => {
-        const numA = parseInt(a.name.match(/image(\d+)/i)![1], 10);
-        const numB = parseInt(b.name.match(/image(\d+)/i)![1], 10);
-        return numA - numB;
-      });
-
-      let currentFileIdx = 0;
-      productsList.forEach((prod, pIdx) => {
-        // Expected count for this row: defaults to rowImageCounts or 3
-        const count = rowImageCounts[prod.id] !== undefined ? rowImageCounts[prod.id] : 3;
-        if (count === 0) {
-          logs.push({
-            name: `Row #${pIdx + 1} (${prod.sku})`,
-            sku: prod.sku,
-            status: 'matched',
-            reason: 'Configured for 0 photos (skipped in sequence)'
-          });
-          return;
-        }
-
-        const allocatedUrls: string[] = [];
-        for (let i = 0; i < count && currentFileIdx < sortedSeq.length; i++) {
-          const file = sortedSeq[currentFileIdx];
-          const url = URL.createObjectURL(file);
-          allocatedUrls.push(url);
-          currentFileIdx++;
-          matchedCount++;
-        }
-
-        if (allocatedUrls.length > 0) {
-          newGalleries[prod.id] = allocatedUrls;
-          newMatched[prod.id] = allocatedUrls[0];
-          logs.push({
-            name: `${allocatedUrls.length} file(s)`,
-            sku: prod.sku,
-            status: 'matched',
-            reason: `Allocated ${allocatedUrls.length} photo(s) to row #${pIdx + 1} (${prod.sku})`
-          });
-        }
-      });
-    } else {
-      // Standard SKU-based matching (The Industry Standard for Variable Photos!)
-      // Groups TP250001_1.jpg, TP250001_2.jpg, TP250001_3.jpg into TP250001 gallery
-      fileArray.forEach(file => {
-        const fileName = file.name.toLowerCase();
-        const cleanName = fileName.replace(/[^a-z0-9]/g, '');
-
-        // Rule 1: Match by SKU in filename (e.g. TP250001_1, TP250001-2, tgt11316_hero)
-        const skuProduct = productsList.find(p => {
-          const cleanSku = p.sku.toLowerCase().replace(/[^a-z0-9]/g, '');
-          return cleanName.includes(cleanSku);
-        });
-
-        if (skuProduct) {
-          const previewUrl = URL.createObjectURL(file);
-          if (!newGalleries[skuProduct.id]) {
-            newGalleries[skuProduct.id] = [];
-          }
-          newGalleries[skuProduct.id].push(previewUrl);
-          newMatched[skuProduct.id] = newGalleries[skuProduct.id][0];
-          matchedCount++;
-          logs.push({
-            name: file.name,
-            sku: skuProduct.sku,
-            status: 'matched',
-            reason: `Matched SKU "${skuProduct.sku}" (Slot #${newGalleries[skuProduct.id].length})`
-          });
-          return;
-        }
-
-        // Rule 2: Match by Excel extraction filename sequence if not in sequence mode
-        const imageSeqMatch = fileName.match(/image(\d+)/i);
-        if (imageSeqMatch) {
-          const seqIndex = parseInt(imageSeqMatch[1], 10) - 1;
-          if (seqIndex >= 0 && seqIndex < productsList.length) {
-            const targetProduct = productsList[seqIndex];
-            const previewUrl = URL.createObjectURL(file);
-            if (!newGalleries[targetProduct.id]) {
-              newGalleries[targetProduct.id] = [];
-            }
-            newGalleries[targetProduct.id].push(previewUrl);
-            newMatched[targetProduct.id] = newGalleries[targetProduct.id][0];
-            matchedCount++;
-            logs.push({
-              name: file.name,
-              sku: targetProduct.sku,
-              status: 'matched',
-              reason: `Matched Excel sequence row #${seqIndex + 1} (${targetProduct.sku})`
-            });
-            return;
-          }
-        }
-
-        logs.push({
-          name: file.name,
-          status: 'unmatched',
-          reason: 'Could not match SKU in filename (e.g. use TP250001_1.jpg)'
-        });
-      });
+  // Delete single product from Supabase
+  const handleDeleteProduct = async (prod: Product) => {
+    if (!window.confirm(`Delete "${prod.name}" (${prod.sku}) permanently from the catalog?`)) {
+      return;
     }
 
-    setMatchedImages(newMatched);
-    setMatchedGalleries(newGalleries);
-    setBulkMatchLogs(logs);
-    setIsMatchingPending(false);
-
-    // Apply to live catalog products
-    setProductsList(prev => prev.map(p => {
-      if (newMatched[p.id]) {
-        const gallery = newGalleries[p.id] || [newMatched[p.id]];
-        return {
-          ...p,
-          image: newMatched[p.id],
-          galleryImages: gallery
-        };
-      }
-      return p;
-    }));
-
-    showToast(`Matched ${matchedCount} photos across product catalog!`, matchedCount > 0 ? 'success' : 'warning');
-  };
-
-  // Upload/Replace photo in a specific slot (Slot 0 = Hero, Slot 1 = Angle, Slot 2 = Specs)
-  const handleSlotImageUpload = async (productId: string, slotIndex: number, files: FileList | File[]) => {
-    const fileArray = Array.from(files);
-    if (fileArray.length === 0) return;
-    const file = fileArray[0];
-
-    showToast('Uploading image to Cloudinary...', 'info');
-    let imageUrl = URL.createObjectURL(file);
+    setIsDeletingProduct(true);
     try {
-      imageUrl = await uploadToCloudinary(file);
-      showToast('Successfully uploaded image to Cloudinary!', 'success');
+      const res = await fetch('/api/admin/product/delete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: prod.id, sku: prod.sku }),
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        showToast(`Deleted ${prod.sku} from catalog`, 'success');
+        setAdminProducts((prev) => prev.filter((p) => p.id !== prod.id));
+        setProductsList((prev) => prev.filter((p) => p.id !== prod.id));
+        setEditingProduct((curr) => (curr?.id === prod.id ? null : curr));
+        getOverallProductCount().then(setOverallCatalogCount).catch(() => {});
+        fetchAdminProducts();
+        refreshProducts();
+      } else {
+        showToast(data.error || `Failed to delete ${prod.sku}`, 'warning');
+      }
     } catch (err: any) {
-      showToast(`Cloudinary upload note: ${err.message}. Using local preview.`, 'warning');
+      showToast(`Delete failed: ${err.message}`, 'warning');
+    } finally {
+      setIsDeletingProduct(false);
     }
+  };
 
-    setProductsList(prev => prev.map(p => {
-      if (p.id === productId) {
-        const currentGallery = [...(matchedGalleries[productId] || p.galleryImages || (p.image ? [p.image] : []))];
-        while (currentGallery.length <= slotIndex) {
-          currentGallery.push('');
+  // Direct Cloudinary upload for product editing
+  const handleEditProductImageUpload = async (files: FileList | null, target: 'primary' | 'gallery', galleryIndex?: number) => {
+    if (!files || files.length === 0 || !editingProduct) return;
+    const file = files[0];
+    setIsUploadingEditImage(true);
+    showToast('Uploading image to Cloudinary...', 'info');
+
+    try {
+      const uploadedUrl = await uploadToCloudinary(file);
+      setEditingProduct((prev) => {
+        if (!prev) return prev;
+        if (target === 'primary') {
+          const existingGallery = (prev.galleryImages || []).filter(Boolean);
+          const updatedGallery = existingGallery.length > 0
+            ? [uploadedUrl, ...existingGallery.slice(1)]
+            : [uploadedUrl];
+          return { ...prev, image: uploadedUrl, galleryImages: updatedGallery };
         }
-        currentGallery[slotIndex] = imageUrl;
-        const validGallery = currentGallery.filter(Boolean);
-        const primaryImg = validGallery[0] || imageUrl;
-
-        setMatchedImages(m => ({ ...m, [productId]: primaryImg }));
-        setMatchedGalleries(g => ({ ...g, [productId]: validGallery }));
-
+        const nextGallery = [...(prev.galleryImages || [])];
+        if (typeof galleryIndex === 'number') {
+          nextGallery[galleryIndex] = uploadedUrl;
+        } else {
+          nextGallery.push(uploadedUrl);
+        }
         return {
-          ...p,
-          image: primaryImg,
-          galleryImages: validGallery
+          ...prev,
+          image: prev.image || uploadedUrl,
+          galleryImages: nextGallery.filter(Boolean),
         };
-      }
-      return p;
-    }));
-
-    showToast(`Updated Slot #${slotIndex + 1} photo`, 'success');
-  };
-
-  // Remove photo from specific slot
-  const handleRemoveSlotImage = (productId: string, slotIndex: number) => {
-    setProductsList(prev => prev.map(p => {
-      if (p.id === productId) {
-        const currentGallery = [...(matchedGalleries[productId] || p.galleryImages || [p.image])].filter(Boolean);
-        currentGallery.splice(slotIndex, 1);
-        const primaryImg = currentGallery[0] || '';
-
-        setMatchedImages(m => ({ ...m, [productId]: primaryImg }));
-        setMatchedGalleries(g => ({ ...g, [productId]: currentGallery }));
-
-        return {
-          ...p,
-          image: primaryImg,
-          galleryImages: currentGallery
-        };
-      }
-      return p;
-    }));
-
-    showToast(`Removed photo from Slot #${slotIndex + 1}`, 'info');
-  };
-
-  // Clear all images for a product
-  const handleClearProductGallery = (productId: string) => {
-    setProductsList(prev => prev.map(p => {
-      if (p.id === productId) {
-        setMatchedImages(m => {
-          const updated = { ...m };
-          delete updated[productId];
-          return updated;
-        });
-        setMatchedGalleries(g => {
-          const updated = { ...g };
-          delete updated[productId];
-          return updated;
-        });
-        return {
-          ...p,
-          image: '',
-          galleryImages: []
-        };
-      }
-      return p;
-    }));
-    showToast('Cleared all product photos', 'info');
+      });
+      showToast('Image uploaded to Cloudinary!', 'success');
+    } catch (err: any) {
+      showToast(`Cloudinary upload failed: ${err.message}`, 'warning');
+    } finally {
+      setIsUploadingEditImage(false);
+    }
   };
 
   // Download official CSV template with 3 image columns
@@ -602,8 +368,6 @@ export const AdminPage: React.FC = () => {
   };
 
   const [isCsvImporting, setIsCsvImporting] = useState(false);
-
-
 
   // Parse CSV or TSV text uploaded or pasted by user using RFC 4180 parser
   const handleParseCsv = async (rawText: string) => {
@@ -648,6 +412,7 @@ export const AdminPage: React.FC = () => {
       setProductsList(parsed.products);
       setIsCsvModalOpen(false);
       setCsvText('');
+      getOverallProductCount().then(setOverallCatalogCount).catch(() => {});
       fetchAdminProducts();
       refreshProducts();
     } catch (err: any) {
@@ -655,25 +420,6 @@ export const AdminPage: React.FC = () => {
     } finally {
       setIsCsvImporting(false);
     }
-  };
-
-  // Generate Supabase SQL update script for copying into Supabase SQL Editor
-  const handleGenerateSqlUpdates = () => {
-    const statements = productsList.map(p => {
-      const gallery = matchedGalleries[p.id] || p.galleryImages || (p.image ? [p.image] : []);
-      const primary = matchedImages[p.id] || p.image || '';
-      const galleryArrayLiteral = `ARRAY[${gallery.map(url => `'${url.replace(/'/g, "''")}'`).join(', ')}]`;
-      return `UPDATE products SET image_url = '${primary.replace(/'/g, "''")}', gallery_images = ${gallery.length > 0 ? galleryArrayLiteral : 'ARRAY[]::text[]'} WHERE sku = '${p.sku}';`;
-    }).join('\n');
-
-    setGeneratedSql(statements);
-    setSqlModalOpen(true);
-  };
-
-  const copyImageSqlUpdates = () => {
-    setCopiedImageSql(true);
-    showToast('Product image associations updated and applied to catalog', 'success');
-    setTimeout(() => setCopiedImageSql(false), 2500);
   };
 
   // Add Product Handler (Supabase + Local State)
@@ -722,22 +468,28 @@ export const AdminPage: React.FC = () => {
         body: JSON.stringify({ product: created }),
       });
       const data = await res.json();
-      if (data.success) {
-        showToast(`Added ${created.sku} to Supabase catalog!`, 'success');
+      if (res.ok && data.success) {
+        const savedCreated: Product = {
+          ...created,
+          id: data.product?.id || created.id,
+        };
+        setProductsList(prev => [savedCreated, ...prev]);
+        showToast(`Added ${savedCreated.sku} to Supabase catalog!`, 'success');
       } else {
-        showToast(`Added ${created.sku} locally`, 'info');
+        showToast(data.error || `Failed to save ${created.sku} to Supabase`, 'warning');
+        return;
       }
     } catch (err: any) {
-      showToast(`Added ${created.sku} locally`, 'info');
+      showToast(`Failed to add product: ${err.message}`, 'warning');
+      return;
     }
 
-    setProductsList(prev => [created, ...prev]);
     setIsAddProductOpen(false);
     setNewProductForm({
       sku: '',
       name: '',
       brand: '',
-      category: 'Generators & Site Power',
+      category: 'Power Tools & Cordless',
       retailPrice: 0,
       wholesalePrice: 0,
       wholesaleMoq: 1,
@@ -746,6 +498,7 @@ export const AdminPage: React.FC = () => {
       image: '',
       shortDescription: '',
     });
+    getOverallProductCount().then(setOverallCatalogCount).catch(() => {});
     fetchAdminProducts();
     refreshProducts();
   };
@@ -790,7 +543,7 @@ export const AdminPage: React.FC = () => {
               Operations & Catalog Dashboard
             </h1>
             <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
-              Live price management, product media sync, and RFQ commercial customer dispatch.
+              Live catalog editing, pricing & stock management, and RFQ commercial customer dispatch.
             </p>
           </div>
 
@@ -879,7 +632,19 @@ export const AdminPage: React.FC = () => {
             }`}
           >
             <Package className="w-4 h-4" />
-            <span>Master Catalog ({productsList.length})</span>
+            <span>Master Catalog ({overallCatalogCount > 0 ? overallCatalogCount.toLocaleString() : adminTotalCount.toLocaleString()})</span>
+          </button>
+
+          <button
+            onClick={() => setActiveTab('edit-product')}
+            className={`px-4 py-2.5 text-xs font-bold border-b-2 transition-colors whitespace-nowrap flex items-center gap-2 ${
+              activeTab === 'edit-product'
+                ? 'border-amber-500 text-amber-900 bg-amber-50/50'
+                : 'border-transparent text-slate-600 hover:text-slate-900 hover:border-slate-300'
+            }`}
+          >
+            <Edit3 className="w-4 h-4 text-amber-600" />
+            <span>Edit Product{editingProduct ? ` (${editingProduct.sku})` : ''}</span>
           </button>
 
           <button
@@ -916,18 +681,6 @@ export const AdminPage: React.FC = () => {
           >
             <Users className="w-4 h-4" />
             <span>Wholesale Applications ({wholesaleApplications.length})</span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('images')}
-            className={`px-4 py-2.5 text-xs font-bold border-b-2 transition-colors whitespace-nowrap flex items-center gap-2 ${
-              activeTab === 'images'
-                ? 'border-amber-500 text-amber-900 bg-amber-50/50'
-                : 'border-transparent text-slate-600 hover:text-slate-900 hover:border-slate-300'
-            }`}
-          >
-            <ImageIcon className="w-4 h-4" />
-            <span>Image Matcher ({Object.keys(matchedImages).length}/{productsList.length})</span>
           </button>
 
           <button
@@ -1021,7 +774,11 @@ export const AdminPage: React.FC = () => {
                           
                           {/* Picture & Name */}
                           <td className="py-3 px-4">
-                            <div className="flex items-center gap-3">
+                            <button
+                              type="button"
+                              onClick={() => openProductEditor(prod)}
+                              className="flex items-center gap-3 text-left group cursor-pointer"
+                            >
                               <div className="w-10 h-10 rounded-lg bg-slate-100 border border-slate-200 shrink-0 overflow-hidden flex items-center justify-center">
                                 {prod.image && prod.image.trim() !== '' ? (
                                   <img src={prod.image} alt={prod.name} className="w-full h-full object-cover" onError={(e) => { e.currentTarget.style.display = 'none'; }} />
@@ -1030,14 +787,14 @@ export const AdminPage: React.FC = () => {
                                 )}
                               </div>
                               <div className="min-w-0 max-w-xs">
-                                <div className="font-bold text-slate-900 truncate" title={prod.name}>
+                                <div className="font-bold text-slate-900 truncate group-hover:text-amber-700 transition-colors" title={prod.name}>
                                   {prod.name}
                                 </div>
                                 <div className="text-[11px] text-slate-500">
                                   {prod.brand} • {prod.depotLocation}
                                 </div>
                               </div>
-                            </div>
+                            </button>
                           </td>
 
                           {/* Model */}
@@ -1081,13 +838,24 @@ export const AdminPage: React.FC = () => {
 
                           {/* Actions */}
                           <td className="py-3 px-4 text-right">
-                            <button
-                              onClick={() => setEditingProduct(prod)}
-                              className="px-2.5 py-1.5 rounded-md text-[11px] font-semibold text-slate-700 hover:text-amber-700 hover:bg-amber-50 border border-slate-200 transition-colors inline-flex items-center gap-1 cursor-pointer"
-                            >
-                              <Edit3 className="w-3 h-3" />
-                              <span>Edit Price</span>
-                            </button>
+                            <div className="inline-flex items-center justify-end gap-1.5">
+                              <button
+                                onClick={() => openProductEditor(prod)}
+                                className="px-2.5 py-1.5 rounded-md text-[11px] font-semibold text-slate-700 hover:text-amber-800 hover:bg-amber-50 border border-slate-200 transition-colors inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <Edit3 className="w-3 h-3" />
+                                <span>Edit Product</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteProduct(prod)}
+                                disabled={isDeletingProduct}
+                                className="p-1.5 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 border border-transparent hover:border-rose-200 transition-colors cursor-pointer"
+                                title="Delete product"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
                           </td>
 
                         </tr>
@@ -1114,6 +882,548 @@ export const AdminPage: React.FC = () => {
                 />
               </div>
             </div>
+          </div>
+        )}
+
+        {/* TAB: EDIT PRODUCT WORKSPACE */}
+        {activeTab === 'edit-product' && (
+          <div className="space-y-6">
+            {/* Active Product Editor Form */}
+            {!editingProduct ? (
+              <div className="bg-white p-10 rounded-xl border border-slate-200 text-center space-y-3 text-xs text-slate-500">
+                <Package className="w-8 h-8 text-slate-300 mx-auto" />
+                <p className="font-semibold text-slate-700">No product selected. Click &ldquo;Edit Product&rdquo; on any item in the Master Catalog.</p>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('products')}
+                  className="px-4 py-2 text-xs font-bold text-slate-950 bg-amber-500 hover:bg-amber-400 rounded-lg transition-colors cursor-pointer"
+                >
+                  Go to Master Catalog
+                </button>
+              </div>
+            ) : (
+              <div className="space-y-4">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <h2 className="text-base font-bold text-slate-900">
+                      Editing: {editingProduct.name}
+                    </h2>
+                    <p className="text-xs text-slate-500 font-mono">
+                      SKU: {editingProduct.sku}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('products')}
+                    className="px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
+                  >
+                    Back to Master Catalog
+                  </button>
+                </div>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  handleUpdateProduct(editingProduct);
+                }}
+                className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start text-xs"
+              >
+                {/* Main Fields Column */}
+                <div className="lg:col-span-8 space-y-5">
+                  {/* Identity & Classification */}
+                  <div className="bg-white p-5 rounded-xl border border-slate-200/90 shadow-2xs space-y-4">
+                    <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400 border-b border-slate-100 pb-2">
+                      Identity &amp; Classification
+                    </div>
+
+                    <div>
+                      <label className="font-semibold text-slate-700 block mb-1">Product Title / Name *</label>
+                      <input
+                        type="text"
+                        required
+                        value={editingProduct.name}
+                        onChange={(e) => setEditingProduct({ ...editingProduct, name: e.target.value })}
+                        className="w-full px-3 py-2 border border-slate-200 rounded-lg text-slate-900 font-semibold focus:outline-none focus:ring-2 focus:ring-amber-500"
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div>
+                        <label className="font-semibold text-slate-700 block mb-1">Model SKU *</label>
+                        <input
+                          type="text"
+                          required
+                          value={editingProduct.sku}
+                          onChange={(e) => setEditingProduct({ ...editingProduct, sku: e.target.value.toUpperCase() })}
+                          className="w-full px-3 py-2 border border-slate-200 rounded-lg text-slate-900 font-mono uppercase focus:outline-none focus:ring-2 focus:ring-amber-500"
+                        />
+                      </div>
+                      <div>
+                        <label className="font-semibold text-slate-700 block mb-1">Brand</label>
+                        <input
+                          type="text"
+                          value={editingProduct.brand}
+                          onChange={(e) => setEditingProduct({ ...editingProduct, brand: e.target.value })}
+                          className="w-full px-3 py-2 border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                        />
+                      </div>
+                      <div>
+                        <label className="font-semibold text-slate-700 block mb-1">Category</label>
+                        <select
+                          value={editingProduct.category}
+                          onChange={(e) => setEditingProduct({ ...editingProduct, category: e.target.value })}
+                          className="w-full px-3 py-2 border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                        >
+                          {!CATEGORIES.includes(editingProduct.category as any) && editingProduct.category && (
+                            <option value={editingProduct.category}>{editingProduct.category}</option>
+                          )}
+                          {CATEGORIES.filter(c => c !== 'All Categories').map(c => (
+                            <option key={c} value={c}>{c}</option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="font-semibold text-slate-700 block mb-1">Subcategory</label>
+                        <input
+                          type="text"
+                          value={editingProduct.subcategory || ''}
+                          onChange={(e) => setEditingProduct({ ...editingProduct, subcategory: e.target.value })}
+                          className="w-full px-3 py-2 border border-slate-200 rounded-lg text-slate-900"
+                        />
+                      </div>
+                      <div>
+                        <label className="font-semibold text-slate-700 block mb-1">Depot / Warehouse Location</label>
+                        <input
+                          type="text"
+                          value={editingProduct.depotLocation || ''}
+                          onChange={(e) => setEditingProduct({ ...editingProduct, depotLocation: e.target.value })}
+                          className="w-full px-3 py-2 border border-slate-200 rounded-lg text-slate-900"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Pricing, Wholesale & Inventory */}
+                  <div className="bg-white p-5 rounded-xl border border-slate-200/90 shadow-2xs space-y-4">
+                    <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400 border-b border-slate-100 pb-2">
+                      Pricing, Wholesale Tiers &amp; Inventory
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                      <div>
+                        <label className="font-semibold text-slate-700 block mb-1">Retail Price (GH₵)</label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min={0}
+                          value={editingProduct.retailPrice}
+                          onChange={(e) => setEditingProduct({ ...editingProduct, retailPrice: Number(e.target.value) })}
+                          className="w-full px-3 py-2 border border-slate-200 rounded-lg text-slate-900 font-bold"
+                        />
+                      </div>
+                      <div>
+                        <label className="font-semibold text-slate-700 block mb-1">Wholesale Price (GH₵)</label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min={0}
+                          value={editingProduct.wholesalePrice}
+                          onChange={(e) => setEditingProduct({ ...editingProduct, wholesalePrice: Number(e.target.value) })}
+                          className="w-full px-3 py-2 border border-slate-200 rounded-lg text-amber-900 font-bold"
+                        />
+                      </div>
+                      <div>
+                        <label className="font-semibold text-slate-700 block mb-1">Wholesale MOQ</label>
+                        <input
+                          type="number"
+                          min={1}
+                          value={editingProduct.wholesaleMoq}
+                          onChange={(e) => setEditingProduct({ ...editingProduct, wholesaleMoq: Number(e.target.value) })}
+                          className="w-full px-3 py-2 border border-slate-200 rounded-lg text-slate-900"
+                        />
+                      </div>
+                      <div>
+                        <label className="font-semibold text-slate-700 block mb-1">Inventory Stock</label>
+                        <input
+                          type="number"
+                          min={0}
+                          value={editingProduct.inventoryCount}
+                          onChange={(e) => setEditingProduct({ ...editingProduct, inventoryCount: Number(e.target.value) })}
+                          className="w-full px-3 py-2 border border-slate-200 rounded-lg text-slate-900"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 items-end">
+                      <div>
+                        <label className="font-semibold text-slate-700 block mb-1">Stock Status</label>
+                        <select
+                          value={editingProduct.stockStatus}
+                          onChange={(e) => setEditingProduct({ ...editingProduct, stockStatus: e.target.value as any })}
+                          className="w-full px-3 py-2 border border-slate-200 rounded-lg text-slate-900"
+                        >
+                          <option value="in-stock">In Stock</option>
+                          <option value="low-stock">Low Stock</option>
+                          <option value="lead-time-required">Lead Time Required</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="font-semibold text-slate-700 block mb-1">Lead Time (Days)</label>
+                        <input
+                          type="number"
+                          min={0}
+                          value={editingProduct.leadTimeDays ?? 1}
+                          onChange={(e) => setEditingProduct({ ...editingProduct, leadTimeDays: Number(e.target.value) })}
+                          className="w-full px-3 py-2 border border-slate-200 rounded-lg text-slate-900"
+                        />
+                      </div>
+                      <div>
+                        <label className="font-semibold text-slate-700 block mb-1">Weight (kg)</label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min={0}
+                          value={editingProduct.weightKg ?? 0}
+                          onChange={(e) => setEditingProduct({ ...editingProduct, weightKg: Number(e.target.value) })}
+                          className="w-full px-3 py-2 border border-slate-200 rounded-lg text-slate-900"
+                        />
+                      </div>
+                      <div>
+                        <label className="font-semibold text-slate-700 block mb-1">Warranty</label>
+                        <input
+                          type="text"
+                          value={editingProduct.warranty || ''}
+                          onChange={(e) => setEditingProduct({ ...editingProduct, warranty: e.target.value })}
+                          className="w-full px-3 py-2 border border-slate-200 rounded-lg text-slate-900"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center pt-1">
+                      <div>
+                        <label className="font-semibold text-slate-700 block mb-1">Certifications (comma-separated)</label>
+                        <input
+                          type="text"
+                          value={(editingProduct.certifications || []).join(', ')}
+                          onChange={(e) =>
+                            setEditingProduct({
+                              ...editingProduct,
+                              certifications: e.target.value.split(',').map((s) => s.trim()),
+                            })
+                          }
+                          placeholder="CE, ISO 9001"
+                          className="w-full px-3 py-2 border border-slate-200 rounded-lg text-slate-900"
+                        />
+                      </div>
+                      <label className="inline-flex items-center gap-2 pt-4 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(editingProduct.isPopular)}
+                          onChange={(e) => setEditingProduct({ ...editingProduct, isPopular: e.target.checked })}
+                          className="rounded border-slate-300 text-amber-500 focus:ring-amber-500"
+                        />
+                        <span className="font-semibold text-slate-700">Mark as Popular / Featured Equipment</span>
+                      </label>
+                    </div>
+                  </div>
+
+                  {/* Descriptions */}
+                  <div className="bg-white p-5 rounded-xl border border-slate-200/90 shadow-2xs space-y-4">
+                    <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400 border-b border-slate-100 pb-2">
+                      Descriptions
+                    </div>
+                    <div>
+                      <label className="font-semibold text-slate-700 block mb-1">Short Description</label>
+                      <textarea
+                        rows={2}
+                        value={editingProduct.shortDescription || ''}
+                        onChange={(e) => setEditingProduct({ ...editingProduct, shortDescription: e.target.value })}
+                        className="w-full px-3 py-2 border border-slate-200 rounded-lg text-slate-900"
+                      />
+                    </div>
+                    <div>
+                      <label className="font-semibold text-slate-700 block mb-1">Full Description</label>
+                      <textarea
+                        rows={4}
+                        value={editingProduct.fullDescription || ''}
+                        onChange={(e) => setEditingProduct({ ...editingProduct, fullDescription: e.target.value })}
+                        className="w-full px-3 py-2 border border-slate-200 rounded-lg text-slate-900"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Key Features */}
+                  <div className="bg-white p-5 rounded-xl border border-slate-200/90 shadow-2xs space-y-3">
+                    <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+                      <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                        Key Features ({(editingProduct.keyFeatures || []).length})
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setEditingProduct({
+                            ...editingProduct,
+                            keyFeatures: [...(editingProduct.keyFeatures || []), ''],
+                          })
+                        }
+                        className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-md text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Plus className="w-3 h-3" />
+                        <span>Add Feature</span>
+                      </button>
+                    </div>
+                    <div className="space-y-1.5">
+                      {(editingProduct.keyFeatures || []).map((feat, idx) => (
+                        <div key={idx} className="flex items-center gap-2">
+                          <input
+                            type="text"
+                            value={feat}
+                            placeholder="e.g. Brushless heavy-duty motor"
+                            onChange={(e) => {
+                              const next = [...(editingProduct.keyFeatures || [])];
+                              next[idx] = e.target.value;
+                              setEditingProduct({ ...editingProduct, keyFeatures: next });
+                            }}
+                            className="flex-1 px-2.5 py-1.5 border border-slate-200 rounded-lg text-slate-900"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const next = (editingProduct.keyFeatures || []).filter((_, i) => i !== idx);
+                              setEditingProduct({ ...editingProduct, keyFeatures: next });
+                            }}
+                            className="p-1.5 text-slate-400 hover:text-rose-600 rounded hover:bg-rose-50 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Technical Specifications */}
+                  <div className="bg-white p-5 rounded-xl border border-slate-200/90 shadow-2xs space-y-3">
+                    <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+                      <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                        Technical Specifications ({(editingProduct.specs || []).length})
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setEditingProduct({
+                            ...editingProduct,
+                            specs: [...(editingProduct.specs || []), { label: '', value: '' }],
+                          })
+                        }
+                        className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-md text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Plus className="w-3 h-3" />
+                        <span>Add Spec</span>
+                      </button>
+                    </div>
+                    <div className="space-y-1.5">
+                      {(editingProduct.specs || []).map((spec, idx) => (
+                        <div key={idx} className="grid grid-cols-12 gap-2 items-center">
+                          <input
+                            type="text"
+                            value={spec.label}
+                            placeholder="Spec name (e.g. Voltage)"
+                            onChange={(e) => {
+                              const next = [...(editingProduct.specs || [])];
+                              next[idx] = { ...next[idx], label: e.target.value };
+                              setEditingProduct({ ...editingProduct, specs: next });
+                            }}
+                            className="col-span-5 px-2.5 py-1.5 border border-slate-200 rounded-lg text-slate-900 font-semibold"
+                          />
+                          <input
+                            type="text"
+                            value={spec.value}
+                            placeholder="Value (e.g. 20V)"
+                            onChange={(e) => {
+                              const next = [...(editingProduct.specs || [])];
+                              next[idx] = { ...next[idx], value: e.target.value };
+                              setEditingProduct({ ...editingProduct, specs: next });
+                            }}
+                            className="col-span-6 px-2.5 py-1.5 border border-slate-200 rounded-lg text-slate-700"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const next = (editingProduct.specs || []).filter((_, i) => i !== idx);
+                              setEditingProduct({ ...editingProduct, specs: next });
+                            }}
+                            className="col-span-1 p-1.5 text-slate-400 hover:text-rose-600 rounded hover:bg-rose-50 flex justify-center cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Right Column: Photos & Save Actions */}
+                <div className="lg:col-span-4 space-y-5 lg:sticky lg:top-6">
+                  {/* Product Photos */}
+                  <div className="bg-white p-5 rounded-xl border border-slate-200/90 shadow-2xs space-y-4">
+                    <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+                      <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                        Product Photos
+                      </div>
+                      {isUploadingEditImage && (
+                        <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-700">
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          <span>Uploading...</span>
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="aspect-square w-full max-w-[220px] mx-auto rounded-xl border border-slate-200 bg-slate-50 overflow-hidden flex items-center justify-center">
+                      {editingProduct.image ? (
+                        <img src={editingProduct.image} alt={editingProduct.name} className="w-full h-full object-contain p-2" />
+                      ) : (
+                        <Package className="w-10 h-10 text-slate-300" />
+                      )}
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <label className="font-semibold text-slate-700 block">Primary Image URL</label>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          value={editingProduct.image || ''}
+                          onChange={(e) => setEditingProduct({ ...editingProduct, image: e.target.value })}
+                          placeholder="https://..."
+                          className="flex-1 min-w-0 px-3 py-2 border border-slate-200 rounded-lg text-slate-900 text-[11px] font-mono"
+                        />
+                        <label className="cursor-pointer px-3 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-[11px] font-bold inline-flex items-center gap-1.5 shrink-0">
+                          <Upload className="w-3.5 h-3.5" />
+                          <span>Upload</span>
+                          <input
+                            type="file"
+                            accept="image/*"
+                            className="hidden"
+                            disabled={isUploadingEditImage}
+                            onChange={(e) => {
+                              handleEditProductImageUpload(e.target.files, 'primary');
+                              e.target.value = '';
+                            }}
+                          />
+                        </label>
+                      </div>
+                    </div>
+
+                    {/* Gallery Photos */}
+                    <div className="space-y-2 pt-2 border-t border-slate-100">
+                      <div className="flex items-center justify-between">
+                        <label className="font-semibold text-slate-700">Gallery ({(editingProduct.galleryImages || []).length})</label>
+                        <div className="flex items-center gap-1.5">
+                          <label className="cursor-pointer px-2 py-1 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 rounded-md text-[11px] font-bold inline-flex items-center gap-1">
+                            <Upload className="w-3 h-3" />
+                            <span>Upload</span>
+                            <input
+                              type="file"
+                              accept="image/*"
+                              className="hidden"
+                              disabled={isUploadingEditImage}
+                              onChange={(e) => {
+                                handleEditProductImageUpload(e.target.files, 'gallery');
+                                e.target.value = '';
+                              }}
+                            />
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setEditingProduct({
+                                ...editingProduct,
+                                galleryImages: [...(editingProduct.galleryImages || []), ''],
+                              })
+                            }
+                            className="px-2 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-md text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Plus className="w-3 h-3" />
+                            <span>URL</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      {(editingProduct.galleryImages || []).length > 0 && (
+                        <div className="space-y-1.5">
+                          {(editingProduct.galleryImages || []).map((imgUrl, idx) => (
+                            <div key={idx} className="flex items-center gap-1.5">
+                              <div className="w-8 h-8 rounded border border-slate-200 bg-slate-50 overflow-hidden shrink-0 flex items-center justify-center">
+                                {imgUrl ? (
+                                  <img src={imgUrl} alt="" className="w-full h-full object-cover" />
+                                ) : (
+                                  <ImageIcon className="w-3.5 h-3.5 text-slate-300" />
+                                )}
+                              </div>
+                              <input
+                                type="text"
+                                value={imgUrl}
+                                placeholder="https://..."
+                                onChange={(e) => {
+                                  const next = [...(editingProduct.galleryImages || [])];
+                                  next[idx] = e.target.value;
+                                  setEditingProduct({ ...editingProduct, galleryImages: next });
+                                }}
+                                className="flex-1 min-w-0 px-2 py-1.5 border border-slate-200 rounded-lg text-[11px] font-mono text-slate-800"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const next = (editingProduct.galleryImages || []).filter((_, i) => i !== idx);
+                                  setEditingProduct({ ...editingProduct, galleryImages: next });
+                                }}
+                                className="p-1.5 text-slate-400 hover:text-rose-600 rounded hover:bg-rose-50 cursor-pointer"
+                                title="Remove image"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Save & Delete Actions */}
+                  <div className="bg-white p-5 rounded-xl border border-slate-200/90 shadow-2xs space-y-2.5">
+                    <button
+                      type="submit"
+                      disabled={isSavingProduct || isUploadingEditImage}
+                      className="w-full py-2.5 px-4 text-xs font-bold text-slate-950 bg-amber-500 hover:bg-amber-400 disabled:opacity-50 rounded-lg shadow-sm inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      {isSavingProduct ? (
+                        <>
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                          <span>Saving to Supabase...</span>
+                        </>
+                      ) : (
+                        <>
+                          <Check className="w-4 h-4" />
+                          <span>Save Product Changes</span>
+                        </>
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={isDeletingProduct || isSavingProduct}
+                      onClick={() => handleDeleteProduct(editingProduct)}
+                      className="w-full py-2 px-4 text-xs font-semibold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-lg inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Delete Product</span>
+                    </button>
+                  </div>
+                </div>
+              </form>
+              </div>
+            )}
           </div>
         )}
 
@@ -1424,496 +1734,7 @@ export const AdminPage: React.FC = () => {
           </div>
         )}
 
-        {/* TAB 4: EXCEL IMAGE MATCHER & ASSET SYNC */}
-        {activeTab === 'images' && (
-          <div className="space-y-5">
-            
-            {/* Header & Quick Action Buttons */}
-            <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 bg-white p-5 rounded-xl border border-slate-200/90 shadow-2xs">
-              <div className="space-y-1">
-                <div className="flex items-center gap-2">
-                  <ImageIcon className="w-5 h-5 text-amber-600" />
-                  <h2 className="text-base font-bold text-slate-900">
-                    Product Image & Catalog Media Management
-                  </h2>
-                </div>
-                <p className="text-xs text-slate-600 max-w-2xl leading-relaxed">
-                  Support variable images per product (3 photos, 2 photos, or 0 photos). Match by SKU in filenames, sequence distribution for unzipped Excel media, or direct CSV upload.
-                </p>
-              </div>
 
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={handleDownloadCsvTemplate}
-                  className="px-3 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors flex items-center gap-1.5 border border-slate-200"
-                >
-                  <Download className="w-3.5 h-3.5 text-slate-600" />
-                  <span>Download 3-Slot CSV Template</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setIsCsvModalOpen(true)}
-                  className="px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white hover:bg-slate-50 rounded-lg transition-colors flex items-center gap-1.5 border border-slate-300 shadow-2xs"
-                >
-                  <FileSpreadsheet className="w-3.5 h-3.5 text-amber-600" />
-                  <span>Import Spreadsheet / CSV</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={handleGenerateSqlUpdates}
-                  className="px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white hover:bg-slate-50 rounded-lg transition-colors flex items-center gap-1.5 border border-slate-300 shadow-2xs"
-                >
-                  <Copy className="w-3.5 h-3.5 text-slate-600" />
-                  <span>Export Supabase SQL</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={copyImageSqlUpdates}
-                  className="px-3.5 py-1.5 text-xs font-bold text-slate-900 bg-amber-500 hover:bg-amber-400 rounded-lg transition-colors flex items-center gap-1.5 shadow-2xs"
-                >
-                  <Check className="w-3.5 h-3.5 text-slate-950" />
-                  <span>Save Image Mappings</span>
-                </button>
-              </div>
-            </div>
-
-            {/* Strategy Switcher & Explanatory Guide Box */}
-            <div className="bg-slate-900 text-slate-200 rounded-xl p-5 border border-slate-800 space-y-4">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800 pb-3">
-                <div className="flex items-center gap-2">
-                  <Layers className="w-4 h-4 text-amber-400" />
-                  <span className="text-xs font-bold text-white uppercase tracking-wider">
-                    How to Match Products with 3 Images, 2 Images, or None
-                  </span>
-                </div>
-                
-                {/* Strategy Selector Pills */}
-                <div className="flex items-center gap-1 bg-slate-950 p-1 rounded-lg border border-slate-800 text-xs">
-                  <span className="text-[10px] text-slate-400 px-2 font-medium">Matching Strategy:</span>
-                  <button
-                    type="button"
-                    onClick={() => setMatchingStrategy('sku')}
-                    className={`px-2.5 py-1 rounded text-[11px] font-bold transition-all ${
-                      matchingStrategy === 'sku' ? 'bg-amber-500 text-slate-950 shadow-xs' : 'text-slate-400 hover:text-white'
-                    }`}
-                  >
-                    Match by SKU (Recommended)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setMatchingStrategy('sequence')}
-                    className={`px-2.5 py-1 rounded text-[11px] font-bold transition-all ${
-                      matchingStrategy === 'sequence' ? 'bg-amber-500 text-slate-950 shadow-xs' : 'text-slate-400 hover:text-white'
-                    }`}
-                  >
-                    Excel Sequence Slicer
-                  </button>
-                </div>
-              </div>
-
-              {/* Explanatory Walkthrough */}
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
-                <div className="bg-slate-800/80 p-3.5 rounded-lg border border-slate-700/80 space-y-1.5">
-                  <span className="text-amber-400 font-bold block flex items-center gap-1.5">
-                    <span className="w-4 h-4 rounded-full bg-amber-500/20 text-amber-400 flex items-center justify-center text-[10px]">1</span>
-                    Method 1: Name Files by SKU
-                  </span>
-                  <p className="text-slate-300 text-[11px] leading-relaxed">
-                    Name image files with the product SKU: <code className="text-amber-300 font-mono bg-slate-950 px-1 py-0.5 rounded">TP250001_1.jpg</code>, <code className="text-amber-300 font-mono bg-slate-950 px-1 py-0.5 rounded">TP250001_2.jpg</code>, <code className="text-amber-300 font-mono bg-slate-950 px-1 py-0.5 rounded">TP250001_3.jpg</code>. Drop them together—they group into Slots 1, 2, 3! Products without files have 0 images.
-                  </p>
-                </div>
-                <div className="bg-slate-800/80 p-3.5 rounded-lg border border-slate-700/80 space-y-1.5">
-                  <span className="text-amber-400 font-bold block flex items-center gap-1.5">
-                    <span className="w-4 h-4 rounded-full bg-amber-500/20 text-amber-400 flex items-center justify-center text-[10px]">2</span>
-                    Method 2: Unzipped Excel Sequence
-                  </span>
-                  <p className="text-slate-300 text-[11px] leading-relaxed">
-                    Unzipping <code className="text-amber-300 font-mono bg-slate-950 px-1 py-0.5 rounded">.xlsx</code> stores images in <code className="text-slate-300 font-mono">xl/media/image1.png...</code>. Set the photo count (3, 2, or 0) on each row below. The sequencer allocates exact counts per row, eliminating index drift!
-                  </p>
-                </div>
-                <div className="bg-slate-800/80 p-3.5 rounded-lg border border-slate-700/80 space-y-1.5">
-                  <span className="text-amber-400 font-bold block flex items-center gap-1.5">
-                    <span className="w-4 h-4 rounded-full bg-amber-500/20 text-amber-400 flex items-center justify-center text-[10px]">3</span>
-                    Method 3: CSV Spreadsheet Upload
-                  </span>
-                  <p className="text-slate-300 text-[11px] leading-relaxed">
-                    Download our 3-slot CSV template. Products with 3 images fill Image 1, 2, 3. Products with 2 images fill Image 1, 2. Products with 0 leave them blank. Click <strong className="text-amber-300">Import Spreadsheet</strong> above to upload.
-                  </p>
-                </div>
-              </div>
-            </div>
-
-            {/* Bulk Upload Dropzone */}
-            <div 
-              onDragOver={(e) => { e.preventDefault(); e.stopPropagation(); }}
-              onDrop={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-                  handleBulkImageUpload(e.dataTransfer.files);
-                }
-              }}
-              className="bg-white rounded-xl border-2 border-dashed border-slate-300 hover:border-amber-500 transition-colors p-6 text-center space-y-2 cursor-pointer group shadow-2xs"
-              onClick={() => {
-                const input = document.getElementById('bulk-image-input');
-                if (input) input.click();
-              }}
-            >
-              <input 
-                id="bulk-image-input" 
-                type="file" 
-                multiple 
-                accept="image/*" 
-                className="hidden" 
-                onChange={(e) => {
-                  if (e.target.files && e.target.files.length > 0) {
-                    handleBulkImageUpload(e.target.files);
-                  }
-                }}
-              />
-              <div className="w-10 h-10 mx-auto rounded-full bg-amber-50 group-hover:bg-amber-100 text-amber-600 flex items-center justify-center transition-colors">
-                <Upload className="w-5 h-5 stroke-[2]" />
-              </div>
-              <div className="space-y-0.5">
-                <div className="text-xs font-bold text-slate-900">
-                  {matchingStrategy === 'sku' 
-                    ? 'Drop all product images here (e.g. TP250001_1.jpg, TP250001_2.jpg, TP250001_3.jpg)'
-                    : 'Drop all extracted Excel sequence images here (image1.png ... imageN.png)'}
-                </div>
-                <p className="text-[11px] text-slate-500 max-w-md mx-auto">
-                  Automatically pairs photos to each product row. Supports 3 photos, 2 photos, or 0 photos per item.
-                </p>
-              </div>
-            </div>
-
-            {/* Batch Match Logs Banner if active */}
-            {bulkMatchLogs.length > 0 && (
-              <div className="bg-white rounded-xl border border-slate-200 p-3 space-y-2 shadow-2xs">
-                <div className="flex items-center justify-between text-xs font-bold text-slate-900 border-b border-slate-100 pb-2">
-                  <span>Batch Matching Log ({bulkMatchLogs.filter(l => l.status === 'matched').length} matched / {bulkMatchLogs.length} processed)</span>
-                  <button 
-                    onClick={() => setBulkMatchLogs([])}
-                    className="text-slate-400 hover:text-slate-600 text-[10px]"
-                  >
-                    Clear Log
-                  </button>
-                </div>
-                <div className="max-h-40 overflow-y-auto space-y-1 text-xs pr-1">
-                  {bulkMatchLogs.map((log, idx) => (
-                    <div 
-                      key={idx} 
-                      className={`flex items-center justify-between p-1.5 rounded text-[11px] ${
-                        log.status === 'matched' ? 'bg-emerald-50 text-emerald-900 border border-emerald-100' : 'bg-rose-50 text-rose-900 border border-rose-100'
-                      }`}
-                    >
-                      <div className="flex items-center gap-1.5 font-mono">
-                        {log.status === 'matched' ? <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" /> : <AlertCircle className="w-3.5 h-3.5 text-rose-600 shrink-0" />}
-                        <span className="font-bold">{log.name}</span>
-                      </div>
-                      <span className="text-[10px] text-slate-600">{log.reason}</span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {/* Master 3-Slot Interactive Photo Matrix */}
-            <div className="bg-white rounded-xl border border-slate-200/90 overflow-hidden shadow-2xs space-y-0">
-              <div className="p-3.5 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-slate-50/70">
-                <div className="flex items-center gap-2">
-                  <FileSpreadsheet className="w-4 h-4 text-slate-700" />
-                  <span className="text-xs font-bold text-slate-900 uppercase tracking-wide">
-                    Catalog 3-Slot Image Matrix ({productsList.length} Products)
-                  </span>
-                </div>
-                <div className="text-xs text-slate-500">
-                  Each product has 3 photo slots: Hero (Main), Angle 2, and Specs/Packaging.
-                </div>
-              </div>
-
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse text-xs">
-                  <thead>
-                    <tr className="border-b border-slate-200 bg-slate-100/70 text-[10px] font-bold text-slate-600 uppercase tracking-wider">
-                      <th className="py-2.5 px-3 w-12 text-center">Row</th>
-                      <th className="py-2.5 px-3 w-28">Model SKU</th>
-                      <th className="py-2.5 px-3">Product Name & Category</th>
-                      <th className="py-2.5 px-3 text-center w-28">Row Count</th>
-                      <th className="py-2.5 px-3 text-center">Slot 1: Hero</th>
-                      <th className="py-2.5 px-3 text-center">Slot 2: Angle</th>
-                      <th className="py-2.5 px-3 text-center">Slot 3: Specs</th>
-                      <th className="py-2.5 px-3 text-center w-28">Status</th>
-                      <th className="py-2.5 px-3 text-right w-24">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {productsList.map((product, index) => {
-                      const rawGallery = matchedGalleries[product.id] || product.galleryImages || (product.image ? [product.image] : []);
-                      const validPhotos = rawGallery.filter(url => typeof url === 'string' && url.trim() !== '');
-                      const photo1 = validPhotos[0] || (product.image && product.image.trim() !== '' ? product.image : '');
-                      const photo2 = validPhotos[1] || '';
-                      const photo3 = validPhotos[2] || '';
-                      const photoCount = [photo1, photo2, photo3].filter(p => typeof p === 'string' && p.trim() !== '').length;
-                      const configuredExpected = rowImageCounts[product.id] !== undefined ? rowImageCounts[product.id] : 3;
-
-                      return (
-                        <tr key={product.id} className="hover:bg-slate-50/80 transition-colors">
-                          <td className="py-2.5 px-3 font-mono font-bold text-slate-400 text-center">
-                            #{index + 1}
-                          </td>
-                          <td className="py-2.5 px-3 font-mono font-bold text-slate-900">
-                            {product.sku}
-                          </td>
-                          <td className="py-2.5 px-3 max-w-[200px]">
-                            <div className="font-bold text-slate-900 truncate">{product.name}</div>
-                            <div className="text-[10px] text-slate-500">{product.category}</div>
-                          </td>
-                          
-                          {/* Row Count Selector */}
-                          <td className="py-2.5 px-3 text-center">
-                            <div className="inline-flex rounded-md border border-slate-200 p-0.5 bg-slate-50">
-                              {[3, 2, 0].map((num) => (
-                                <button
-                                  key={num}
-                                  type="button"
-                                  onClick={() => setRowImageCounts(prev => ({ ...prev, [product.id]: num }))}
-                                  className={`px-1.5 py-0.5 text-[10px] font-bold rounded transition-colors ${
-                                    configuredExpected === num 
-                                      ? 'bg-amber-500 text-slate-950 shadow-2xs' 
-                                      : 'text-slate-500 hover:text-slate-800'
-                                  }`}
-                                  title={`Row expected count: ${num} images`}
-                                >
-                                  {num}
-                                </button>
-                              ))}
-                            </div>
-                          </td>
-
-                          {/* SLOT 1: HERO */}
-                          <td className="py-2.5 px-3 text-center">
-                            <div className="inline-flex flex-col items-center">
-                              {photo1 ? (
-                                <div className="relative group w-12 h-12 rounded-lg border border-slate-200 overflow-hidden bg-slate-100 shadow-2xs">
-                                  <img src={photo1} alt={`${product.name} Slot 1`} className="w-full h-full object-cover" />
-                                  <div className="absolute inset-0 bg-slate-950/60 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-1">
-                                    <label className="cursor-pointer p-1 text-white hover:text-amber-400" title="Replace Slot 1">
-                                      <Upload className="w-3.5 h-3.5" />
-                                      <input 
-                                        type="file" 
-                                        accept="image/*" 
-                                        className="hidden" 
-                                        onChange={(e) => {
-                                          if (e.target.files && e.target.files.length > 0) {
-                                            handleSlotImageUpload(product.id, 0, e.target.files);
-                                          }
-                                        }}
-                                      />
-                                    </label>
-                                    <button
-                                      type="button"
-                                      onClick={() => handleRemoveSlotImage(product.id, 0)}
-                                      className="p-1 text-white hover:text-rose-400"
-                                      title="Remove Slot 1"
-                                    >
-                                      <X className="w-3.5 h-3.5" />
-                                    </button>
-                                  </div>
-                                  <span className="absolute bottom-0 right-0 bg-slate-900/80 text-white text-[8px] font-bold px-1 rounded-tl">1</span>
-                                </div>
-                              ) : (
-                                <label className="cursor-pointer w-12 h-12 rounded-lg border border-dashed border-slate-300 hover:border-amber-500 bg-slate-50/50 hover:bg-amber-50/30 flex flex-col items-center justify-center text-slate-400 hover:text-amber-600 transition-colors">
-                                  <Plus className="w-3.5 h-3.5" />
-                                  <span className="text-[8px] font-bold">Slot 1</span>
-                                  <input 
-                                    type="file" 
-                                    accept="image/*" 
-                                    className="hidden" 
-                                    onChange={(e) => {
-                                      if (e.target.files && e.target.files.length > 0) {
-                                        handleSlotImageUpload(product.id, 0, e.target.files);
-                                      }
-                                    }}
-                                  />
-                                </label>
-                              )}
-                            </div>
-                          </td>
-
-                          {/* SLOT 2: ANGLE */}
-                          <td className="py-2.5 px-3 text-center">
-                            <div className="inline-flex flex-col items-center">
-                              {photo2 ? (
-                                <div className="relative group w-12 h-12 rounded-lg border border-slate-200 overflow-hidden bg-slate-100 shadow-2xs">
-                                  <img src={photo2} alt={`${product.name} Slot 2`} className="w-full h-full object-cover" />
-                                  <div className="absolute inset-0 bg-slate-950/60 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-1">
-                                    <label className="cursor-pointer p-1 text-white hover:text-amber-400" title="Replace Slot 2">
-                                      <Upload className="w-3.5 h-3.5" />
-                                      <input 
-                                        type="file" 
-                                        accept="image/*" 
-                                        className="hidden" 
-                                        onChange={(e) => {
-                                          if (e.target.files && e.target.files.length > 0) {
-                                            handleSlotImageUpload(product.id, 1, e.target.files);
-                                          }
-                                        }}
-                                      />
-                                    </label>
-                                    <button
-                                      type="button"
-                                      onClick={() => handleRemoveSlotImage(product.id, 1)}
-                                      className="p-1 text-white hover:text-rose-400"
-                                      title="Remove Slot 2"
-                                    >
-                                      <X className="w-3.5 h-3.5" />
-                                    </button>
-                                  </div>
-                                  <span className="absolute bottom-0 right-0 bg-slate-900/80 text-white text-[8px] font-bold px-1 rounded-tl">2</span>
-                                </div>
-                              ) : (
-                                <label className="cursor-pointer w-12 h-12 rounded-lg border border-dashed border-slate-300 hover:border-amber-500 bg-slate-50/50 hover:bg-amber-50/30 flex flex-col items-center justify-center text-slate-400 hover:text-amber-600 transition-colors">
-                                  <Plus className="w-3.5 h-3.5" />
-                                  <span className="text-[8px] font-bold">Slot 2</span>
-                                  <input 
-                                    type="file" 
-                                    accept="image/*" 
-                                    className="hidden" 
-                                    onChange={(e) => {
-                                      if (e.target.files && e.target.files.length > 0) {
-                                        handleSlotImageUpload(product.id, 1, e.target.files);
-                                      }
-                                    }}
-                                  />
-                                </label>
-                              )}
-                            </div>
-                          </td>
-
-                          {/* SLOT 3: SPECS */}
-                          <td className="py-2.5 px-3 text-center">
-                            <div className="inline-flex flex-col items-center">
-                              {photo3 ? (
-                                <div className="relative group w-12 h-12 rounded-lg border border-slate-200 overflow-hidden bg-slate-100 shadow-2xs">
-                                  <img src={photo3} alt={`${product.name} Slot 3`} className="w-full h-full object-cover" />
-                                  <div className="absolute inset-0 bg-slate-950/60 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-1">
-                                    <label className="cursor-pointer p-1 text-white hover:text-amber-400" title="Replace Slot 3">
-                                      <Upload className="w-3.5 h-3.5" />
-                                      <input 
-                                        type="file" 
-                                        accept="image/*" 
-                                        className="hidden" 
-                                        onChange={(e) => {
-                                          if (e.target.files && e.target.files.length > 0) {
-                                            handleSlotImageUpload(product.id, 2, e.target.files);
-                                          }
-                                        }}
-                                      />
-                                    </label>
-                                    <button
-                                      type="button"
-                                      onClick={() => handleRemoveSlotImage(product.id, 2)}
-                                      className="p-1 text-white hover:text-rose-400"
-                                      title="Remove Slot 3"
-                                    >
-                                      <X className="w-3.5 h-3.5" />
-                                    </button>
-                                  </div>
-                                  <span className="absolute bottom-0 right-0 bg-slate-900/80 text-white text-[8px] font-bold px-1 rounded-tl">3</span>
-                                </div>
-                              ) : (
-                                <label className="cursor-pointer w-12 h-12 rounded-lg border border-dashed border-slate-300 hover:border-amber-500 bg-slate-50/50 hover:bg-amber-50/30 flex flex-col items-center justify-center text-slate-400 hover:text-amber-600 transition-colors">
-                                  <Plus className="w-3.5 h-3.5" />
-                                  <span className="text-[8px] font-bold">Slot 3</span>
-                                  <input 
-                                    type="file" 
-                                    accept="image/*" 
-                                    className="hidden" 
-                                    onChange={(e) => {
-                                      if (e.target.files && e.target.files.length > 0) {
-                                        handleSlotImageUpload(product.id, 2, e.target.files);
-                                      }
-                                    }}
-                                  />
-                                </label>
-                              )}
-                            </div>
-                          </td>
-
-                          {/* Status Badge */}
-                          <td className="py-2.5 px-3 text-center">
-                            {photoCount === 3 ? (
-                              <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-800 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200">
-                                <CheckCircle2 className="w-3 h-3 text-emerald-600" />
-                                <span>3 Photos</span>
-                              </span>
-                            ) : photoCount === 2 ? (
-                              <span className="inline-flex items-center gap-1 text-[10px] font-bold text-blue-800 bg-blue-50 px-2 py-0.5 rounded-full border border-blue-200">
-                                <span>2 Photos</span>
-                              </span>
-                            ) : photoCount === 1 ? (
-                              <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-800 bg-amber-50 px-2 py-0.5 rounded-full border border-amber-200">
-                                <span>1 Photo</span>
-                              </span>
-                            ) : (
-                              <span className="inline-flex items-center gap-1 text-[10px] font-medium text-slate-500 bg-slate-100 px-2 py-0.5 rounded-full">
-                                <span>0 Photos</span>
-                              </span>
-                            )}
-                          </td>
-
-                          {/* Row Actions */}
-                          <td className="py-2.5 px-3 text-right">
-                            <div className="flex items-center justify-end gap-1">
-                              <label className="cursor-pointer p-1 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded" title="Add multiple photos">
-                                <Upload className="w-3.5 h-3.5" />
-                                <input 
-                                  type="file" 
-                                  multiple 
-                                  accept="image/*" 
-                                  className="hidden" 
-                                  onChange={(e) => {
-                                    if (e.target.files && e.target.files.length > 0) {
-                                      handleBulkImageUpload(e.target.files);
-                                    }
-                                  }}
-                                />
-                              </label>
-                              <button
-                                type="button"
-                                onClick={() => handleClearProductGallery(product.id)}
-                                className="p-1 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded"
-                                title="Clear all photos for this product"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-
-            {/* Practical Multi-Image Best Practice Note */}
-            <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-1.5 shadow-2xs">
-              <div className="flex items-center gap-2">
-                <ImageIcon className="w-4 h-4 text-amber-600" />
-                <h3 className="text-xs font-bold text-slate-900">
-                  Storefront Multi-Image Presentation
-                </h3>
-              </div>
-              <p className="text-[11px] text-slate-600 leading-relaxed">
-                When 3 images are attached, the product detail page displays an interactive thumbnail gallery with a photo counter (e.g. "1 / 3 Photos"). When 2 images are attached, 2 thumbnails are presented. If 0 images are uploaded, the product cleanly displays an industrial technical badge placeholder.
-              </p>
-            </div>
-
-          </div>
-        )}
 
         {/* TAB 5: PLATFORM USERS & ADMIN PERMISSIONS */}
         {activeTab === 'users' && (
@@ -2170,169 +1991,6 @@ export const AdminPage: React.FC = () => {
           </div>
         )}
 
-        {/* SUPABASE SQL SCRIPT MODAL */}
-        {sqlModalOpen && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs animate-fadeIn">
-            <div className="bg-white rounded-2xl max-w-2xl w-full p-6 shadow-2xl border border-slate-200 space-y-4 max-h-[90vh] overflow-y-auto">
-              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-                <div className="flex items-center gap-2">
-                  <CheckCircle2 className="w-5 h-5 text-emerald-600" />
-                  <h3 className="text-base font-bold text-slate-900">
-                    Supabase PostgreSQL Image Updates
-                  </h3>
-                </div>
-                <button
-                  onClick={() => setSqlModalOpen(false)}
-                  className="p-1 rounded-lg hover:bg-slate-100 text-slate-400 hover:text-slate-600"
-                >
-                  <XCircle className="w-5 h-5" />
-                </button>
-              </div>
-
-              <div className="space-y-3 text-xs">
-                <p className="text-slate-600 leading-relaxed">
-                  These SQL statements update the <code className="bg-slate-100 px-1 py-0.5 rounded font-mono">image_url</code> and <code className="bg-slate-100 px-1 py-0.5 rounded font-mono">gallery_images</code> array columns for all catalog products:
-                </p>
-
-                <textarea
-                  readOnly
-                  rows={10}
-                  value={generatedSql}
-                  className="w-full p-3 bg-slate-900 text-amber-300 rounded-lg font-mono text-[11px] focus:outline-none"
-                />
-
-                <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      navigator.clipboard.writeText(generatedSql);
-                      showToast('Copied SQL statements to clipboard!', 'success');
-                      setSqlModalOpen(false);
-                    }}
-                    className="px-4 py-2 text-xs font-bold text-slate-950 bg-amber-500 hover:bg-amber-400 rounded-lg transition-colors shadow-2xs flex items-center gap-1.5"
-                  >
-                    <Copy className="w-3.5 h-3.5" />
-                    <span>Copy SQL to Clipboard</span>
-                  </button>
-                </div>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* EDIT PRODUCT MODAL */}
-        {editingProduct && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs animate-fadeIn">
-            <div className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-2xl border border-slate-200 space-y-4 max-h-[90vh] overflow-y-auto">
-              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-                <h3 className="text-base font-bold text-slate-900">
-                  Edit Catalog Item & Pricing ({editingProduct.sku})
-                </h3>
-                <button
-                  onClick={() => setEditingProduct(null)}
-                  className="p-1 rounded-lg hover:bg-slate-100 text-slate-400 hover:text-slate-600"
-                >
-                  <XCircle className="w-5 h-5" />
-                </button>
-              </div>
-
-              <div className="space-y-3 text-xs">
-                <div>
-                  <label className="font-semibold text-slate-700 block mb-1">Product Title</label>
-                  <input
-                    type="text"
-                    value={editingProduct.name}
-                    onChange={(e) => setEditingProduct({ ...editingProduct, name: e.target.value })}
-                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-slate-900"
-                  />
-                </div>
-
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="font-semibold text-slate-700 block mb-1">Retail Price (GH₵)</label>
-                    <input
-                      type="number"
-                      value={editingProduct.retailPrice}
-                      onChange={(e) => setEditingProduct({ ...editingProduct, retailPrice: Number(e.target.value) })}
-                      className="w-full px-3 py-2 border border-slate-200 rounded-lg text-slate-900 font-bold"
-                    />
-                  </div>
-                  <div>
-                    <label className="font-semibold text-slate-700 block mb-1">Wholesale Price (GH₵)</label>
-                    <input
-                      type="number"
-                      value={editingProduct.wholesalePrice}
-                      onChange={(e) => setEditingProduct({ ...editingProduct, wholesalePrice: Number(e.target.value) })}
-                      className="w-full px-3 py-2 border border-slate-200 rounded-lg text-amber-900 font-bold"
-                    />
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="font-semibold text-slate-700 block mb-1">Wholesale MOQ</label>
-                    <input
-                      type="number"
-                      value={editingProduct.wholesaleMoq}
-                      onChange={(e) => setEditingProduct({ ...editingProduct, wholesaleMoq: Number(e.target.value) })}
-                      className="w-full px-3 py-2 border border-slate-200 rounded-lg text-slate-900"
-                    />
-                  </div>
-                  <div>
-                    <label className="font-semibold text-slate-700 block mb-1">Stock Count</label>
-                    <input
-                      type="number"
-                      value={editingProduct.inventoryCount}
-                      onChange={(e) => setEditingProduct({ ...editingProduct, inventoryCount: Number(e.target.value) })}
-                      className="w-full px-3 py-2 border border-slate-200 rounded-lg text-slate-900"
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label className="font-semibold text-slate-700 block mb-1">Stock Status</label>
-                  <select
-                    value={editingProduct.stockStatus}
-                    onChange={(e) => setEditingProduct({ ...editingProduct, stockStatus: e.target.value as any })}
-                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-slate-900"
-                  >
-                    <option value="in-stock">In Stock (Central Depot)</option>
-                    <option value="low-stock">Low Stock</option>
-                    <option value="lead-time-required">Lead Time Required</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label className="font-semibold text-slate-700 block mb-1">Image URL</label>
-                  <input
-                    type="text"
-                    value={editingProduct.image}
-                    onChange={(e) => setEditingProduct({ ...editingProduct, image: e.target.value })}
-                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-slate-900 text-[11px] font-mono"
-                  />
-                </div>
-              </div>
-
-              <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
-                <button
-                  type="button"
-                  onClick={() => setEditingProduct(null)}
-                  className="px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-lg"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleUpdateProduct(editingProduct)}
-                  className="px-4 py-2 text-xs font-bold text-slate-950 bg-amber-500 hover:bg-amber-400 rounded-lg shadow-sm"
-                >
-                  Save Changes
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-
         {/* ADD PRODUCT MODAL */}
         {isAddProductOpen && (
           <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs animate-fadeIn">
@@ -2445,13 +2103,42 @@ export const AdminPage: React.FC = () => {
                 </div>
 
                 <div>
-                  <label className="font-semibold text-slate-700 block mb-1">Image URL</label>
-                  <input
-                    type="url"
-                    value={newProductForm.image}
-                    onChange={(e) => setNewProductForm({ ...newProductForm, image: e.target.value })}
-                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-slate-900 text-[11px] font-mono"
-                  />
+                  <label className="font-semibold text-slate-700 block mb-1">Product Image URL or Upload</label>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={newProductForm.image}
+                      onChange={(e) => setNewProductForm({ ...newProductForm, image: e.target.value })}
+                      placeholder="https://..."
+                      className="flex-1 px-3 py-2 border border-slate-200 rounded-lg text-slate-900 text-[11px] font-mono"
+                    />
+                    <label className="cursor-pointer px-3 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-[11px] font-bold inline-flex items-center gap-1.5 shrink-0">
+                      {isUploadingNewImage ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
+                      <span>{isUploadingNewImage ? 'Uploading...' : 'Upload'}</span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        className="hidden"
+                        disabled={isUploadingNewImage}
+                        onChange={async (e) => {
+                          const file = e.target.files?.[0];
+                          if (!file) return;
+                          setIsUploadingNewImage(true);
+                          showToast('Uploading image to Cloudinary...', 'info');
+                          try {
+                            const url = await uploadToCloudinary(file);
+                            setNewProductForm((prev) => ({ ...prev, image: url }));
+                            showToast('Image uploaded to Cloudinary!', 'success');
+                          } catch (err: any) {
+                            showToast(`Cloudinary upload failed: ${err.message}`, 'warning');
+                          } finally {
+                            setIsUploadingNewImage(false);
+                            e.target.value = '';
+                          }
+                        }}
+                      />
+                    </label>
+                  </div>
                 </div>
               </div>
 
@@ -2465,7 +2152,8 @@ export const AdminPage: React.FC = () => {
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 text-xs font-bold text-slate-950 bg-amber-500 hover:bg-amber-400 rounded-lg shadow-sm"
+                  disabled={isUploadingNewImage}
+                  className="px-4 py-2 text-xs font-bold text-slate-950 bg-amber-500 hover:bg-amber-400 disabled:opacity-50 rounded-lg shadow-sm"
                 >
                   Add Item
                 </button>
