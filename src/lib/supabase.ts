@@ -501,44 +501,57 @@ export async function signUpUser(
  * Checks both is_admin column and role column.
  */
 export async function verifyAdminAccess(userEmailOrId?: string): Promise<{ isAdmin: boolean; error?: string }> {
-  if (!userEmailOrId && isSupabaseConfigured && supabase) {
+  let accessToken: string | undefined;
+  let sessionUserId: string | undefined;
+
+  if (isSupabaseConfigured && supabase) {
     const { data: { session } } = await supabase.auth.getSession();
-    if (!session?.user) {
-      return { isAdmin: false, error: 'You must be signed in with an administrator account.' };
+    if (session?.access_token) {
+      accessToken = session.access_token;
+      sessionUserId = session.user?.id;
     }
-    userEmailOrId = session.user.id;
+    if (!userEmailOrId && session?.user) {
+      userEmailOrId = session.user.id;
+    }
   }
 
-  if (!userEmailOrId) {
-    return { isAdmin: false, error: 'User is not signed in.' };
+  if (!userEmailOrId && !accessToken) {
+    return { isAdmin: false, error: 'You must be signed in with an administrator account.' };
   }
 
-  // 1. Verify via secure server endpoint (uses Supabase service role key)
-  try {
-    const res = await fetch('/api/admin/verify', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ 
-        userId: userEmailOrId.includes('@') ? undefined : userEmailOrId,
-        email: userEmailOrId.includes('@') ? userEmailOrId : undefined 
-      }),
-    });
-    if (res.ok) {
-      const data = await res.json();
-      return { isAdmin: Boolean(data.isAdmin), error: data.error };
+  // 1. Verify via secure server endpoint using verified Supabase session token
+  if (accessToken) {
+    try {
+      const res = await fetch('/api/admin/verify', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${accessToken}`,
+        },
+        body: JSON.stringify({}),
+      });
+      const contentType = res.headers.get('content-type') || '';
+      if (res.ok && contentType.includes('application/json')) {
+        const text = await res.text();
+        if (text) {
+          const data = JSON.parse(text);
+          return { isAdmin: Boolean(data.isAdmin), error: data.error };
+        }
+      }
+    } catch (err) {
+      console.warn('Server verify fallback:', err);
     }
-  } catch (err) {
-    console.warn('Server verify fallback:', err);
   }
 
   // 2. Direct client query fallback
-  if (isSupabaseConfigured && supabase) {
+  const lookupKey = sessionUserId || userEmailOrId;
+  if (isSupabaseConfigured && supabase && lookupKey) {
     try {
-      let query = supabase.from('profiles').select('*');
-      if (userEmailOrId.includes('@')) {
-        query = query.eq('email', userEmailOrId.trim());
+      let query = supabase.from('profiles').select('id, role, is_admin');
+      if (lookupKey.includes('@')) {
+        query = query.eq('email', lookupKey.trim());
       } else {
-        query = query.eq('id', userEmailOrId);
+        query = query.eq('id', lookupKey);
       }
       const { data, error } = await query.single();
       if (!error && data) {

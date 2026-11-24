@@ -2,7 +2,7 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { useQuote } from '../context/QuoteContext';
 import { CATEGORIES } from '../data/products';
 import { Product, WholesaleApplication } from '../types';
-import { verifyAdminAccess, getPaginatedProducts, getOverallProductCount } from '../lib/supabase';
+import { supabase, verifyAdminAccess, getPaginatedProducts, getOverallProductCount } from '../lib/supabase';
 import { processProductCsv } from '../lib/csvParser';
 import { Pagination } from '../components/Pagination';
 import { uploadToCloudinary } from '../lib/cloudinary';
@@ -82,12 +82,46 @@ export const AdminPage: React.FC = () => {
   const [isUsersLoading, setIsUsersLoading] = useState(false);
   const [userRoleUpdating, setUserRoleUpdating] = useState<string | null>(null);
 
+  const getAdminAuthHeaders = async (): Promise<Record<string, string>> => {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (supabase) {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (session?.access_token) {
+        headers['Authorization'] = `Bearer ${session.access_token}`;
+      }
+    }
+    return headers;
+  };
+
+  const parseApiResponse = async (res: Response): Promise<any> => {
+    const text = await res.text();
+    if (!text) {
+      return {
+        success: false,
+        error: `Empty response from server (HTTP ${res.status}). Check that API routes and Supabase server environment variables are configured.`,
+      };
+    }
+    try {
+      return JSON.parse(text);
+    } catch {
+      return {
+        success: false,
+        error: `Server returned an unexpected response (HTTP ${res.status}). Please ensure the backend API is deployed and reachable.`,
+      };
+    }
+  };
+
   const fetchUsers = async () => {
     setIsUsersLoading(true);
     try {
-      const res = await fetch('/api/admin/users');
-      const data = await res.json();
-      if (data.users) setUsersList(data.users);
+      const headers = await getAdminAuthHeaders();
+      const res = await fetch('/api/admin/users', { headers });
+      const data = await parseApiResponse(res);
+      if (res.ok && data.users) {
+        setUsersList(data.users);
+      } else if (data.error) {
+        showToast(data.error, 'warning');
+      }
     } catch (e) {
       console.error('Failed to fetch users:', e);
     } finally {
@@ -104,13 +138,14 @@ export const AdminPage: React.FC = () => {
   const handleSetUserRole = async (userId: string, newRole: string) => {
     setUserRoleUpdating(userId);
     try {
+      const headers = await getAdminAuthHeaders();
       const res = await fetch('/api/admin/set-role', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({ userId, role: newRole }),
       });
-      const data = await res.json();
-      if (data.success) {
+      const data = await parseApiResponse(res);
+      if (res.ok && data.success) {
         showToast(`User role updated to ${newRole}`, 'success');
         fetchUsers();
       } else {
@@ -120,22 +155,6 @@ export const AdminPage: React.FC = () => {
       showToast(err.message, 'warning');
     } finally {
       setUserRoleUpdating(null);
-    }
-  };
-
-  const handleClearDemoProducts = async () => {
-    if (!window.confirm('Remove initial 20 sample products from Supabase? This will clear the catalog so you can import your 4,000 real products.')) return;
-    try {
-      const res = await fetch('/api/admin/clear-demo-products', { method: 'POST' });
-      const data = await res.json();
-      if (data.success) {
-        showToast(`Removed ${data.deletedCount} initial demo products! Catalog is clean.`, 'success');
-        refreshProducts();
-      } else {
-        showToast(data.error || 'Failed to clear products', 'warning');
-      }
-    } catch (err: any) {
-      showToast(err.message, 'warning');
     }
   };
 
@@ -254,12 +273,13 @@ export const AdminPage: React.FC = () => {
         certifications: (updated.certifications || []).map((c) => c.trim()).filter(Boolean),
       };
 
+      const headers = await getAdminAuthHeaders();
       const res = await fetch('/api/admin/product/save', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({ product: cleanedProduct }),
       });
-      const data = await res.json();
+      const data = await parseApiResponse(res);
 
       if (res.ok && data.success) {
         const savedProduct: Product = {
@@ -290,12 +310,13 @@ export const AdminPage: React.FC = () => {
 
     setIsDeletingProduct(true);
     try {
+      const headers = await getAdminAuthHeaders();
       const res = await fetch('/api/admin/product/delete', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({ id: prod.id, sku: prod.sku }),
       });
-      const data = await res.json();
+      const data = await parseApiResponse(res);
       if (res.ok && data.success) {
         showToast(`Deleted ${prod.sku} from catalog`, 'success');
         setAdminProducts((prev) => prev.filter((p) => p.id !== prod.id));
@@ -392,21 +413,36 @@ export const AdminPage: React.FC = () => {
 
       showToast(`Extracted ${parsed.products.length} products! Syncing to Supabase database...`, 'info');
 
-      // Sync to Supabase in batches
+      // Sync to Supabase in batches (sized to stay comfortably within Vercel's serverless payload limit)
       try {
-        const res = await fetch('/api/admin/products/bulk-import', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ products: parsed.products }),
-        });
-        const data = await res.json();
-        if (data.success) {
-          showToast(`Successfully imported & synced ${data.count || parsed.products.length} products to Supabase!`, 'success');
-        } else {
-          showToast(`Extracted ${parsed.products.length} products (${data.error || 'Local update active'})`, 'info');
+        const headers = await getAdminAuthHeaders();
+        const chunkSize = 250;
+        let totalSynced = 0;
+        let lastError: string | null = null;
+
+        for (let i = 0; i < parsed.products.length; i += chunkSize) {
+          const chunk = parsed.products.slice(i, i + chunkSize);
+          const res = await fetch('/api/admin/products/bulk-import', {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({ products: chunk }),
+          });
+          const data = await parseApiResponse(res);
+          if (res.ok && data.success) {
+            totalSynced += data.count || chunk.length;
+          } else {
+            lastError = data.error || `Batch import failed (HTTP ${res.status})`;
+            break;
+          }
         }
-      } catch (e) {
-        showToast(`Extracted ${parsed.products.length} products into active session`, 'info');
+
+        if (!lastError) {
+          showToast(`Successfully imported & synced ${totalSynced || parsed.products.length} products to Supabase!`, 'success');
+        } else {
+          showToast(`Synced ${totalSynced} of ${parsed.products.length} products: ${lastError}`, 'warning');
+        }
+      } catch (e: any) {
+        showToast(`Bulk import failed: ${e?.message || 'Network error'}`, 'warning');
       }
 
       setProductsList(parsed.products);
@@ -462,12 +498,13 @@ export const AdminPage: React.FC = () => {
     };
 
     try {
+      const headers = await getAdminAuthHeaders();
       const res = await fetch('/api/admin/product/save', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({ product: created }),
       });
-      const data = await res.json();
+      const data = await parseApiResponse(res);
       if (res.ok && data.success) {
         const savedCreated: Product = {
           ...created,
@@ -548,14 +585,6 @@ export const AdminPage: React.FC = () => {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              onClick={handleClearDemoProducts}
-              className="px-3 py-2 text-xs font-semibold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-lg transition-colors flex items-center gap-1.5 shadow-2xs"
-              title="Delete the initial 20 sample products from Supabase"
-            >
-              <Trash2 className="w-3.5 h-3.5 text-rose-600" />
-              <span>Clear Demo Products</span>
-            </button>
             <button
               onClick={() => setIsCsvModalOpen(true)}
               className="px-3.5 py-2 text-xs font-semibold text-slate-800 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors flex items-center gap-1.5 shadow-2xs"

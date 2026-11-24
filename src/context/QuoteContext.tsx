@@ -2,7 +2,7 @@ import React, { createContext, useContext, useState, useEffect, useCallback } fr
 import { Product, QuoteItem, QuoteRequest, UserMode, WholesaleApplication, UserProfile } from '../types';
 import { ROUTES, getProductPath, getAllProductsPath } from '../routes';
 import { parsePath, getViewPath } from '../router/AppRouter';
-import { submitQuoteRequestToSupabase, submitWholesaleApplicationToSupabase, getProducts } from '../lib/supabase';
+import { supabase, submitQuoteRequestToSupabase, submitWholesaleApplicationToSupabase, getProducts } from '../lib/supabase';
 
 interface QuoteContextType {
   products: Product[];
@@ -132,6 +132,9 @@ export const QuoteProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const logout = () => {
     setCurrentUser(null);
+    if (supabase) {
+      supabase.auth.signOut().catch(() => {});
+    }
     if (typeof window !== 'undefined') {
       localStorage.removeItem('fbs_current_user');
       localStorage.setItem('fbs_user_mode', 'retail');
