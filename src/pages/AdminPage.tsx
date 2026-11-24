@@ -217,6 +217,7 @@ export const AdminPage: React.FC = () => {
   const [isDeletingProduct, setIsDeletingProduct] = useState(false);
   const [isUploadingEditImage, setIsUploadingEditImage] = useState(false);
   const [isUploadingNewImage, setIsUploadingNewImage] = useState(false);
+  const [dragTarget, setDragTarget] = useState<'primary' | 'gallery' | null>(null);
 
   const openProductEditor = (prod: Product) => {
     setEditingProduct({ ...prod });
@@ -335,41 +336,102 @@ export const AdminPage: React.FC = () => {
     }
   };
 
-  // Direct Cloudinary upload for product editing
-  const handleEditProductImageUpload = async (files: FileList | null, target: 'primary' | 'gallery', galleryIndex?: number) => {
+  // Direct Cloudinary upload for product editing (supports single & multi-file drag-and-drop)
+  const handleEditProductImageUpload = async (
+    files: FileList | File[] | null,
+    target: 'primary' | 'gallery',
+    galleryIndex?: number
+  ) => {
     if (!files || files.length === 0 || !editingProduct) return;
-    const file = files[0];
+
+    const imageFiles = Array.from(files).filter((file) => file.type.startsWith('image/'));
+    if (imageFiles.length === 0) {
+      showToast('Please select or drop valid image files (JPG, PNG, WEBP)', 'warning');
+      return;
+    }
+
     setIsUploadingEditImage(true);
-    showToast('Uploading image to Cloudinary...', 'info');
+    const countLabel = imageFiles.length === 1 ? 'image' : `${imageFiles.length} images`;
+    showToast(`Uploading ${countLabel} to Cloudinary...`, 'info');
 
     try {
-      const uploadedUrl = await uploadToCloudinary(file);
+      const uploadedUrls: string[] = [];
+      for (const file of imageFiles) {
+        const url = await uploadToCloudinary(file);
+        uploadedUrls.push(url);
+      }
+
       setEditingProduct((prev) => {
         if (!prev) return prev;
         if (target === 'primary') {
+          const [firstUrl, ...extraUrls] = uploadedUrls;
           const existingGallery = (prev.galleryImages || []).filter(Boolean);
-          const updatedGallery = existingGallery.length > 0
-            ? [uploadedUrl, ...existingGallery.slice(1)]
-            : [uploadedUrl];
-          return { ...prev, image: uploadedUrl, galleryImages: updatedGallery };
+          const remainingExisting = existingGallery.length > 0 ? existingGallery.slice(1) : [];
+          const mergedGallery = Array.from(
+            new Set([firstUrl, ...extraUrls, ...remainingExisting].filter(Boolean))
+          );
+          return { ...prev, image: firstUrl, galleryImages: mergedGallery };
         }
+
         const nextGallery = [...(prev.galleryImages || [])];
-        if (typeof galleryIndex === 'number') {
-          nextGallery[galleryIndex] = uploadedUrl;
+        if (typeof galleryIndex === 'number' && uploadedUrls.length === 1) {
+          nextGallery[galleryIndex] = uploadedUrls[0];
         } else {
-          nextGallery.push(uploadedUrl);
+          nextGallery.push(...uploadedUrls);
         }
+
+        const cleanedGallery = Array.from(new Set(nextGallery.filter(Boolean)));
         return {
           ...prev,
-          image: prev.image || uploadedUrl,
-          galleryImages: nextGallery.filter(Boolean),
+          image: prev.image || uploadedUrls[0],
+          galleryImages: cleanedGallery,
         };
       });
-      showToast('Image uploaded to Cloudinary!', 'success');
+
+      showToast(
+        uploadedUrls.length === 1
+          ? 'Image uploaded to Cloudinary!'
+          : `Uploaded ${uploadedUrls.length} images to Cloudinary!`,
+        'success'
+      );
     } catch (err: any) {
       showToast(`Cloudinary upload failed: ${err.message}`, 'warning');
     } finally {
       setIsUploadingEditImage(false);
+    }
+  };
+
+  const handlePhotoDragOver = (e: React.DragEvent, target: 'primary' | 'gallery') => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.dataTransfer) {
+      e.dataTransfer.dropEffect = 'copy';
+    }
+    if (dragTarget !== target) {
+      setDragTarget(target);
+    }
+  };
+
+  const handlePhotoDragLeave = (e: React.DragEvent, target: 'primary' | 'gallery') => {
+    e.preventDefault();
+    e.stopPropagation();
+    const related = e.relatedTarget as Node | null;
+    if (related && e.currentTarget.contains(related)) {
+      return;
+    }
+    if (dragTarget === target) {
+      setDragTarget(null);
+    }
+  };
+
+  const handlePhotoDrop = (e: React.DragEvent, target: 'primary' | 'gallery', galleryIndex?: number) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setDragTarget(null);
+    if (isUploadingEditImage) return;
+    const droppedFiles = e.dataTransfer?.files;
+    if (droppedFiles && droppedFiles.length > 0) {
+      handleEditProductImageUpload(droppedFiles, target, galleryIndex);
     }
   };
 
@@ -1309,13 +1371,65 @@ export const AdminPage: React.FC = () => {
                       )}
                     </div>
 
-                    <div className="aspect-square w-full max-w-[220px] mx-auto rounded-xl border border-slate-200 bg-slate-50 overflow-hidden flex items-center justify-center">
+                    <label
+                      onDragEnter={(e) => handlePhotoDragOver(e, 'primary')}
+                      onDragOver={(e) => handlePhotoDragOver(e, 'primary')}
+                      onDragLeave={(e) => handlePhotoDragLeave(e, 'primary')}
+                      onDrop={(e) => handlePhotoDrop(e, 'primary')}
+                      className={`group relative aspect-square w-full max-w-[240px] mx-auto rounded-xl border-2 border-dashed overflow-hidden flex flex-col items-center justify-center cursor-pointer transition-all ${
+                        dragTarget === 'primary'
+                          ? 'border-amber-500 bg-amber-50/90 ring-4 ring-amber-400/25 scale-[1.01]'
+                          : 'border-slate-300 bg-slate-50 hover:border-amber-400 hover:bg-amber-50/30'
+                      }`}
+                    >
+                      <input
+                        type="file"
+                        accept="image/*"
+                        multiple
+                        className="hidden"
+                        disabled={isUploadingEditImage}
+                        onChange={(e) => {
+                          handleEditProductImageUpload(e.target.files, 'primary');
+                          e.target.value = '';
+                        }}
+                      />
                       {editingProduct.image ? (
-                        <img src={editingProduct.image} alt={editingProduct.name} className="w-full h-full object-contain p-2" />
+                        <>
+                          <img
+                            src={editingProduct.image}
+                            alt={editingProduct.name}
+                            className="w-full h-full object-contain p-2 pointer-events-none"
+                          />
+                          <div
+                            className={`absolute inset-0 flex flex-col items-center justify-center gap-1.5 bg-slate-900/65 text-white text-center px-4 transition-opacity ${
+                              dragTarget === 'primary' ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+                            }`}
+                          >
+                            <Upload className="w-5 h-5 text-amber-400" />
+                            <span className="text-xs font-bold">
+                              {dragTarget === 'primary' ? 'Drop image to replace' : 'Drop or click to replace'}
+                            </span>
+                            <span className="text-[10px] text-slate-200">Supports single or multiple images</span>
+                          </div>
+                        </>
                       ) : (
-                        <Package className="w-10 h-10 text-slate-300" />
+                        <div className="flex flex-col items-center justify-center text-center px-4 py-6 gap-2 pointer-events-none">
+                          <div className={`w-11 h-11 rounded-xl flex items-center justify-center transition-colors ${
+                            dragTarget === 'primary' ? 'bg-amber-500 text-slate-950' : 'bg-white border border-slate-200 text-slate-400'
+                          }`}>
+                            <Upload className="w-5 h-5" />
+                          </div>
+                          <div>
+                            <p className="text-xs font-bold text-slate-700">
+                              {dragTarget === 'primary' ? 'Drop photo here' : 'Drag & drop product photo'}
+                            </p>
+                            <p className="text-[10px] text-slate-500 mt-0.5">
+                              or click to browse (JPG, PNG, WEBP)
+                            </p>
+                          </div>
+                        </div>
                       )}
-                    </div>
+                    </label>
 
                     <div className="space-y-1.5">
                       <label className="font-semibold text-slate-700 block">Primary Image URL</label>
@@ -1333,6 +1447,7 @@ export const AdminPage: React.FC = () => {
                           <input
                             type="file"
                             accept="image/*"
+                            multiple
                             className="hidden"
                             disabled={isUploadingEditImage}
                             onChange={(e) => {
@@ -1345,7 +1460,15 @@ export const AdminPage: React.FC = () => {
                     </div>
 
                     {/* Gallery Photos */}
-                    <div className="space-y-2 pt-2 border-t border-slate-100">
+                    <div
+                      onDragEnter={(e) => handlePhotoDragOver(e, 'gallery')}
+                      onDragOver={(e) => handlePhotoDragOver(e, 'gallery')}
+                      onDragLeave={(e) => handlePhotoDragLeave(e, 'gallery')}
+                      onDrop={(e) => handlePhotoDrop(e, 'gallery')}
+                      className={`space-y-2.5 pt-3 border-t border-slate-100 rounded-lg transition-colors ${
+                        dragTarget === 'gallery' ? 'bg-amber-50/70 p-2 -mx-2 ring-2 ring-amber-400/50' : ''
+                      }`}
+                    >
                       <div className="flex items-center justify-between">
                         <label className="font-semibold text-slate-700">Gallery ({(editingProduct.galleryImages || []).length})</label>
                         <div className="flex items-center gap-1.5">
@@ -1355,6 +1478,7 @@ export const AdminPage: React.FC = () => {
                             <input
                               type="file"
                               accept="image/*"
+                              multiple
                               className="hidden"
                               disabled={isUploadingEditImage}
                               onChange={(e) => {
@@ -1379,10 +1503,41 @@ export const AdminPage: React.FC = () => {
                         </div>
                       </div>
 
+                      <label
+                        className={`flex items-center justify-center gap-2 w-full py-2.5 px-3 rounded-lg border border-dashed text-[11px] font-medium cursor-pointer transition-colors ${
+                          dragTarget === 'gallery'
+                            ? 'border-amber-500 bg-amber-100/80 text-amber-900 font-bold'
+                            : 'border-slate-300 bg-slate-50/80 text-slate-500 hover:border-amber-400 hover:text-slate-700'
+                        }`}
+                      >
+                        <ImageIcon className="w-3.5 h-3.5 shrink-0" />
+                        <span>
+                          {dragTarget === 'gallery'
+                            ? 'Release to add images to gallery'
+                            : 'Drop gallery images here or click to add multiple'}
+                        </span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          multiple
+                          className="hidden"
+                          disabled={isUploadingEditImage}
+                          onChange={(e) => {
+                            handleEditProductImageUpload(e.target.files, 'gallery');
+                            e.target.value = '';
+                          }}
+                        />
+                      </label>
+
                       {(editingProduct.galleryImages || []).length > 0 && (
                         <div className="space-y-1.5">
                           {(editingProduct.galleryImages || []).map((imgUrl, idx) => (
-                            <div key={idx} className="flex items-center gap-1.5">
+                            <div
+                              key={idx}
+                              onDragOver={(e) => handlePhotoDragOver(e, 'gallery')}
+                              onDrop={(e) => handlePhotoDrop(e, 'gallery', idx)}
+                              className="flex items-center gap-1.5"
+                            >
                               <div className="w-8 h-8 rounded border border-slate-200 bg-slate-50 overflow-hidden shrink-0 flex items-center justify-center">
                                 {imgUrl ? (
                                   <img src={imgUrl} alt="" className="w-full h-full object-cover" />
