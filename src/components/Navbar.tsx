@@ -3,7 +3,8 @@ import { useQuote } from '../context/QuoteContext';
 import { CATEGORIES } from '../data/products';
 import { motion, AnimatePresence } from 'motion/react';
 import { ProductImage } from './ProductImage';
-import { verifyAdminAccess } from '../lib/supabase';
+import { verifyAdminAccess, searchProductsCached, getProductById, CachedSearchResult } from '../lib/supabase';
+import { Product } from '../types';
 import { 
   Phone, 
   Search, 
@@ -19,7 +20,8 @@ import {
   ShieldCheck,
   MapPin,
   CheckCircle2,
-  ChevronRight
+  ChevronRight,
+  Loader2
 } from 'lucide-react';
 
 export const Navbar: React.FC = () => {
@@ -106,18 +108,128 @@ export const Navbar: React.FC = () => {
     };
   }, [isMobileSearchOpen]);
 
-  const searchResults = searchQuery.trim() === '' ? [] : products.filter(p => 
-    p.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-    p.sku.toLowerCase().includes(searchQuery.toLowerCase()) ||
-    p.category.toLowerCase().includes(searchQuery.toLowerCase()) ||
-    p.brand.toLowerCase().includes(searchQuery.toLowerCase())
-  ).slice(0, 5);
+  const [navSearchInput, setNavSearchInput] = useState(searchQuery);
+  const [searchResults, setSearchResults] = useState<CachedSearchResult[]>([]);
+  const [searchTotalCount, setSearchTotalCount] = useState<number>(0);
+  const [isSearchingLive, setIsSearchingLive] = useState(false);
 
-  const handleSelectSearchResult = (prod: any) => {
+  // Keep navbar input in sync if global searchQuery is cleared or changed elsewhere
+  useEffect(() => {
+    setNavSearchInput(searchQuery);
+  }, [searchQuery]);
+
+  // Cached debounced search via /api/products/search (server in-memory index + Vercel Edge CDN + client cache)
+  useEffect(() => {
+    const trimmed = navSearchInput.trim();
+    if (trimmed.length < 2) {
+      setSearchResults([]);
+      setSearchTotalCount(0);
+      setIsSearchingLive(false);
+      return;
+    }
+
+    let isCancelled = false;
+    setIsSearchingLive(true);
+
+    const timer = setTimeout(async () => {
+      try {
+        const res = await searchProductsCached(trimmed, 8);
+        if (!isCancelled) {
+          setSearchResults(res.results);
+          setSearchTotalCount(res.total);
+        }
+      } catch {
+        if (!isCancelled) {
+          const fallback = products.filter(
+            (p) =>
+              p.name.toLowerCase().includes(trimmed.toLowerCase()) ||
+              p.sku.toLowerCase().includes(trimmed.toLowerCase()) ||
+              p.category.toLowerCase().includes(trimmed.toLowerCase()) ||
+              p.brand.toLowerCase().includes(trimmed.toLowerCase())
+          );
+          setSearchResults(fallback.slice(0, 8));
+          setSearchTotalCount(fallback.length);
+        }
+      } finally {
+        if (!isCancelled) {
+          setIsSearchingLive(false);
+        }
+      }
+    }, 300);
+
+    return () => {
+      isCancelled = true;
+      clearTimeout(timer);
+    };
+  }, [navSearchInput, products]);
+
+  const handleSubmitSearch = () => {
+    const trimmed = navSearchInput.trim();
+    if (!trimmed) return;
+    setSearchQuery(trimmed);
+    setSelectedCategory('All Categories');
+    setIsSearchFocused(false);
+    setIsMobileSearchOpen(false);
+    if (currentView !== 'all-products') {
+      setCurrentView('all-products');
+    }
+    window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
+  };
+
+  const handleClearSearch = () => {
+    setNavSearchInput('');
+    setSearchQuery('');
+    setSearchResults([]);
+    setSearchTotalCount(0);
+  };
+
+  const handleSelectSearchResult = async (prod: CachedSearchResult) => {
+    setNavSearchInput('');
     setSearchQuery('');
     setIsSearchFocused(false);
     setIsMobileSearchOpen(false);
-    openProductDetail(prod);
+
+    const inMemory = products.find((p) => p.id === prod.id);
+    if (inMemory) {
+      openProductDetail(inMemory);
+      return;
+    }
+
+    const fullProduct = await getProductById(prod.id);
+    if (fullProduct) {
+      openProductDetail(fullProduct);
+      return;
+    }
+
+    // Minimal safe fallback if full fetch fails
+    const fallbackProduct: Product = {
+      id: prod.id,
+      sku: prod.sku,
+      name: prod.name,
+      brand: prod.brand,
+      category: prod.category,
+      subcategory: '',
+      retailPrice: prod.retailPrice,
+      wholesalePrice: prod.wholesalePrice,
+      wholesaleTiers: [
+        { minQty: prod.wholesaleMoq || 1, pricePerUnit: prod.wholesalePrice, discountPct: 15 },
+      ],
+      wholesaleMoq: prod.wholesaleMoq || 1,
+      inventoryCount: 0,
+      stockStatus: (prod.stockStatus as Product['stockStatus']) || 'in-stock',
+      depotLocation: 'Central Depot',
+      image: prod.image,
+      galleryImages: prod.image ? [prod.image] : [],
+      shortDescription: '',
+      fullDescription: '',
+      keyFeatures: [],
+      specs: [],
+      certifications: ['CE', 'ISO 9001'],
+      warranty: '1-Year Commercial Warranty',
+      leadTimeDays: 1,
+      weightKg: 0,
+    };
+    openProductDetail(fallbackProduct);
   };
 
   const handleNavigate = (view: string) => {
@@ -186,16 +298,44 @@ export const Navbar: React.FC = () => {
                   <input
                     type="text"
                     placeholder="Search products, SKUs, tools..."
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
+                    value={navSearchInput}
+                    onChange={(e) => {
+                      setNavSearchInput(e.target.value);
+                      setIsSearchFocused(true);
+                    }}
                     onFocus={() => setIsSearchFocused(true)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleSubmitSearch();
+                      }
+                    }}
                     className="w-full bg-transparent text-xs sm:text-sm text-slate-900 placeholder-slate-500 px-3.5 py-1.5 focus:outline-none"
                   />
                   
                   {/* Right Icons */}
-                  <div className="flex items-center space-x-3 pr-3.5 text-slate-600">
-                    <button className="hover:text-slate-900 transition-colors">
-                      <Search className="w-4 h-4" />
+                  <div className="flex items-center space-x-2 pr-3 text-slate-600">
+                    {navSearchInput && (
+                      <button
+                        type="button"
+                        onClick={handleClearSearch}
+                        className="text-slate-400 hover:text-slate-700 transition-colors cursor-pointer"
+                        aria-label="Clear search"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={handleSubmitSearch}
+                      className="hover:text-slate-900 transition-colors cursor-pointer"
+                      aria-label="Search catalog"
+                    >
+                      {isSearchingLive ? (
+                        <Loader2 className="w-4 h-4 animate-spin text-amber-600" />
+                      ) : (
+                        <Search className="w-4 h-4" />
+                      )}
                     </button>
                   </div>
                 </div>
@@ -203,37 +343,64 @@ export const Navbar: React.FC = () => {
               </div>
 
               {/* Instant Search Dropdown */}
-              {isSearchFocused && searchResults.length > 0 && (
+              {isSearchFocused && navSearchInput.trim().length >= 2 && (
                 <div className="absolute top-full left-0 w-full bg-white border border-slate-200 rounded-lg shadow-xl overflow-hidden z-50 divide-y divide-slate-100 mt-2">
-                  <div className="px-4 py-2 bg-slate-50 text-[10px] text-slate-500 uppercase font-bold tracking-wider">
-                    Matching Products
+                  <div className="px-4 py-2 bg-slate-50 text-[10px] text-slate-500 uppercase font-bold tracking-wider flex items-center justify-between">
+                    <span>Matching Products</span>
+                    {!isSearchingLive && (
+                      <span>{searchTotalCount.toLocaleString()} found</span>
+                    )}
                   </div>
-                  {searchResults.map((prod) => (
-                    <div
-                      key={prod.id}
-                      onClick={() => handleSelectSearchResult(prod)}
-                      className="p-3 hover:bg-slate-50 cursor-pointer flex items-center justify-between transition-colors text-sm"
-                    >
-                      <div className="flex items-center space-x-3">
-                        <div className="w-10 h-10 rounded overflow-hidden shrink-0 border border-slate-200">
-                          <ProductImage
-                            src={prod.image}
-                            alt={prod.name}
-                            category={prod.category}
-                            brand={prod.brand}
-                            className="w-full h-full object-cover"
-                          />
-                        </div>
-                        <div>
-                          <div className="font-semibold text-slate-900 line-clamp-1">{prod.name}</div>
-                          <div className="text-[11px] text-slate-500">{prod.sku}</div>
-                        </div>
-                      </div>
-                      <div className="text-right shrink-0 font-bold text-slate-900">
-                        {userMode === 'wholesale' ? `₵${prod.wholesalePrice.toFixed(2)}` : `₵${prod.retailPrice.toFixed(2)}`}
-                      </div>
+                  {isSearchingLive && searchResults.length === 0 ? (
+                    <div className="p-4 text-xs text-slate-500 flex items-center justify-center gap-2">
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-500" />
+                      <span>Searching full catalog...</span>
                     </div>
-                  ))}
+                  ) : searchResults.length === 0 ? (
+                    <div className="p-4 text-xs text-slate-500 text-center">
+                      No products matched &ldquo;{navSearchInput.trim()}&rdquo;
+                    </div>
+                  ) : (
+                    <>
+                      <div className="max-h-80 overflow-y-auto divide-y divide-slate-100">
+                        {searchResults.map((prod) => (
+                          <div
+                            key={prod.id}
+                            onClick={() => handleSelectSearchResult(prod)}
+                            className="p-3 hover:bg-slate-50 cursor-pointer flex items-center justify-between transition-colors text-sm"
+                          >
+                            <div className="flex items-center space-x-3 min-w-0">
+                              <div className="w-10 h-10 rounded overflow-hidden shrink-0 border border-slate-200">
+                                <ProductImage
+                                  src={prod.image}
+                                  alt={prod.name}
+                                  category={prod.category}
+                                  brand={prod.brand}
+                                  className="w-full h-full object-cover"
+                                />
+                              </div>
+                              <div className="min-w-0">
+                                <div className="font-semibold text-slate-900 line-clamp-1">{prod.name}</div>
+                                <div className="text-[11px] font-mono text-slate-500">{prod.sku} · {prod.brand}</div>
+                              </div>
+                            </div>
+                            <div className="text-right shrink-0 font-bold text-slate-900 ml-3">
+                              {userMode === 'wholesale' ? `₵${prod.wholesalePrice.toFixed(2)}` : `₵${prod.retailPrice.toFixed(2)}`}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                      {searchTotalCount > searchResults.length && (
+                        <button
+                          type="button"
+                          onClick={handleSubmitSearch}
+                          className="w-full py-2.5 px-4 bg-slate-50 hover:bg-amber-50 text-xs font-bold text-amber-800 text-center transition-colors cursor-pointer"
+                        >
+                          View all {searchTotalCount.toLocaleString()} results for &ldquo;{navSearchInput.trim()}&rdquo;
+                        </button>
+                      )}
+                    </>
+                  )}
                 </div>
               )}
             </div>
@@ -428,15 +595,26 @@ export const Navbar: React.FC = () => {
                 <input
                   type="text"
                   placeholder="Search products, tools, SKUs..."
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
+                  value={navSearchInput}
+                  onChange={(e) => setNavSearchInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleSubmitSearch();
+                    }
+                  }}
                   autoFocus
                   className="w-full bg-[#F0F2F5] text-xs sm:text-sm text-slate-900 placeholder-slate-500 rounded-lg pl-8 pr-8 py-2 focus:outline-none focus:ring-1 focus:ring-slate-400"
                 />
-                <Search className="w-4 h-4 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
-                {searchQuery && (
+                {isSearchingLive ? (
+                  <Loader2 className="w-4 h-4 text-amber-500 animate-spin absolute left-2.5 top-1/2 -translate-y-1/2" />
+                ) : (
+                  <Search className="w-4 h-4 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                )}
+                {navSearchInput && (
                   <button
-                    onClick={() => setSearchQuery('')}
+                    type="button"
+                    onClick={handleClearSearch}
                     className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 p-0.5"
                   >
                     <X className="w-3.5 h-3.5" />
@@ -445,37 +623,59 @@ export const Navbar: React.FC = () => {
               </div>
 
               {/* Mobile Instant Results Dropdown */}
-              {searchResults.length > 0 && (
-                <div className="mt-2 bg-white border border-slate-200 rounded-lg shadow-lg overflow-hidden divide-y divide-slate-100 max-h-60 overflow-y-auto">
-                  {searchResults.map((prod) => (
-                    <div
-                      key={prod.id}
-                      onClick={() => {
-                        handleSelectSearchResult(prod);
-                        setIsMobileSearchOpen(false);
-                      }}
-                      className="p-2.5 hover:bg-slate-50 cursor-pointer flex items-center justify-between transition-colors text-xs"
-                    >
-                      <div className="flex items-center space-x-2.5 min-w-0">
-                        <div className="w-8 h-8 rounded overflow-hidden shrink-0 border border-slate-200">
-                          <ProductImage
-                            src={prod.image}
-                            alt={prod.name}
-                            category={prod.category}
-                            brand={prod.brand}
-                            className="w-full h-full object-cover"
-                          />
-                        </div>
-                        <div className="min-w-0">
-                          <div className="font-semibold text-slate-900 truncate">{prod.name}</div>
-                          <div className="text-[10px] text-slate-500">{prod.sku}</div>
-                        </div>
-                      </div>
-                      <div className="text-right shrink-0 font-bold text-slate-900 ml-2">
-                        {userMode === 'wholesale' ? `₵${prod.wholesalePrice.toFixed(2)}` : `₵${prod.retailPrice.toFixed(2)}`}
-                      </div>
+              {navSearchInput.trim().length >= 2 && (
+                <div className="mt-2 bg-white border border-slate-200 rounded-lg shadow-lg overflow-hidden divide-y divide-slate-100 max-h-64 overflow-y-auto">
+                  {isSearchingLive && searchResults.length === 0 ? (
+                    <div className="p-3 text-xs text-slate-500 flex items-center justify-center gap-2">
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-500" />
+                      <span>Searching catalog...</span>
                     </div>
-                  ))}
+                  ) : searchResults.length === 0 ? (
+                    <div className="p-3 text-xs text-slate-500 text-center">
+                      No products matched &ldquo;{navSearchInput.trim()}&rdquo;
+                    </div>
+                  ) : (
+                    <>
+                      {searchResults.map((prod) => (
+                        <div
+                          key={prod.id}
+                          onClick={() => {
+                            handleSelectSearchResult(prod);
+                            setIsMobileSearchOpen(false);
+                          }}
+                          className="p-2.5 hover:bg-slate-50 cursor-pointer flex items-center justify-between transition-colors text-xs"
+                        >
+                          <div className="flex items-center space-x-2.5 min-w-0">
+                            <div className="w-8 h-8 rounded overflow-hidden shrink-0 border border-slate-200">
+                              <ProductImage
+                                src={prod.image}
+                                alt={prod.name}
+                                category={prod.category}
+                                brand={prod.brand}
+                                className="w-full h-full object-cover"
+                              />
+                            </div>
+                            <div className="min-w-0">
+                              <div className="font-semibold text-slate-900 truncate">{prod.name}</div>
+                              <div className="text-[10px] font-mono text-slate-500">{prod.sku} · {prod.brand}</div>
+                            </div>
+                          </div>
+                          <div className="text-right shrink-0 font-bold text-slate-900 ml-2">
+                            {userMode === 'wholesale' ? `₵${prod.wholesalePrice.toFixed(2)}` : `₵${prod.retailPrice.toFixed(2)}`}
+                          </div>
+                        </div>
+                      ))}
+                      {searchTotalCount > searchResults.length && (
+                        <button
+                          type="button"
+                          onClick={handleSubmitSearch}
+                          className="w-full py-2 px-3 bg-slate-50 text-xs font-bold text-amber-800 text-center"
+                        >
+                          View all {searchTotalCount.toLocaleString()} results
+                        </button>
+                      )}
+                    </>
+                  )}
                 </div>
               )}
             </motion.div>

@@ -90,8 +90,10 @@ export async function getPaginatedProducts(options?: {
       }
 
       if (options?.search && options.search.trim()) {
-        const s = options.search.trim();
-        query = query.or(`name.ilike.%${s}%,sku.ilike.%${s}%,brand.ilike.%${s}%`);
+        const s = options.search.trim().replace(/[,()]/g, ' ').trim();
+        if (s) {
+          query = query.or(`name.ilike.%${s}%,sku.ilike.%${s}%,brand.ilike.%${s}%`);
+        }
       }
 
       // Server-side ordering
@@ -168,6 +170,162 @@ export async function getPaginatedProducts(options?: {
     limit,
     totalPages: 1
   };
+}
+
+export interface CachedSearchResult {
+  id: string;
+  sku: string;
+  name: string;
+  brand: string;
+  category: string;
+  retailPrice: number;
+  wholesalePrice: number;
+  wholesaleMoq: number;
+  image: string;
+  stockStatus: string;
+}
+
+const CLIENT_SEARCH_CACHE_TTL_MS = 2 * 60 * 1000; // 2 minutes
+const clientSearchCache = new Map<string, { timestamp: number; results: CachedSearchResult[]; total: number }>();
+
+export function clearClientSearchCache() {
+  clientSearchCache.clear();
+}
+
+/**
+ * Fast cached search backed by /api/products/search (server-side in-memory index + Vercel Edge CDN)
+ * plus a short-lived browser Map cache to avoid repeat requests while typing/backspacing.
+ */
+export async function searchProductsCached(
+  query: string,
+  limit = 8
+): Promise<{ results: CachedSearchResult[]; total: number }> {
+  const trimmed = query.trim();
+  if (trimmed.length < 2) {
+    return { results: [], total: 0 };
+  }
+
+  const cacheKey = `${trimmed.toLowerCase()}::${limit}`;
+  const cached = clientSearchCache.get(cacheKey);
+  if (cached && Date.now() - cached.timestamp < CLIENT_SEARCH_CACHE_TTL_MS) {
+    return { results: cached.results, total: cached.total };
+  }
+
+  try {
+    const res = await fetch(`/api/products/search?q=${encodeURIComponent(trimmed)}&limit=${limit}`);
+    const contentType = res.headers.get('content-type') || '';
+    if (res.ok && contentType.includes('application/json')) {
+      const data = await res.json();
+      if (Array.isArray(data.results)) {
+        const entry = {
+          timestamp: Date.now(),
+          results: data.results as CachedSearchResult[],
+          total: Number(data.total) || data.results.length,
+        };
+        if (clientSearchCache.size >= 100) {
+          const oldestKey = clientSearchCache.keys().next().value;
+          if (oldestKey) clientSearchCache.delete(oldestKey);
+        }
+        clientSearchCache.set(cacheKey, entry);
+        return { results: entry.results, total: entry.total };
+      }
+    }
+  } catch (err) {
+    console.warn('Cached search endpoint fallback:', err);
+  }
+
+  // Fallback directly to Supabase if server API is unavailable
+  const fallback = await getPaginatedProducts({ search: trimmed, page: 1, limit });
+  const mapped: CachedSearchResult[] = fallback.data.map((p) => ({
+    id: p.id,
+    sku: p.sku,
+    name: p.name,
+    brand: p.brand,
+    category: p.category,
+    retailPrice: p.retailPrice,
+    wholesalePrice: p.wholesalePrice,
+    wholesaleMoq: p.wholesaleMoq,
+    image: p.image,
+    stockStatus: p.stockStatus,
+  }));
+  return { results: mapped, total: fallback.total };
+}
+
+/**
+ * Fetch a single full product record by primary key ID (indexed O(1) lookup).
+ */
+export async function getProductById(id: string): Promise<Product | null> {
+  if (!id || !isSupabaseConfigured || !supabase) return null;
+  try {
+    const { data: row, error } = await supabase
+      .from('products')
+      .select(`
+        id,
+        sku,
+        name,
+        brand,
+        category_id,
+        subcategory,
+        retail_price,
+        wholesale_price,
+        wholesale_moq,
+        inventory_count,
+        stock_status,
+        depot_location,
+        image_url,
+        gallery_images,
+        short_description,
+        full_description,
+        key_features,
+        specs,
+        certifications,
+        warranty,
+        lead_time_days,
+        weight_kg,
+        is_popular,
+        categories (
+          name,
+          slug
+        )
+      `)
+      .eq('id', id)
+      .single();
+
+    if (error || !row) return null;
+    const r: any = row;
+    return {
+      id: r.id,
+      sku: r.sku,
+      name: r.name,
+      brand: r.brand,
+      category: r.categories?.name || 'Industrial Tools',
+      subcategory: r.subcategory || '',
+      retailPrice: Number(r.retail_price),
+      wholesalePrice: Number(r.wholesale_price),
+      wholesaleTiers: [
+        { minQty: r.wholesale_moq ?? 1, pricePerUnit: Number(r.wholesale_price), discountPct: 15 },
+        { minQty: (r.wholesale_moq ?? 1) * 3, pricePerUnit: Number(r.wholesale_price) * 0.9, discountPct: 22 },
+      ],
+      wholesaleMoq: r.wholesale_moq ?? 1,
+      inventoryCount: r.inventory_count ?? 0,
+      stockStatus: r.stock_status || 'in-stock',
+      depotLocation: r.depot_location || 'Central Depot',
+      image: r.image_url || '',
+      galleryImages: Array.isArray(r.gallery_images) ? r.gallery_images : (r.image_url ? [r.image_url] : []),
+      shortDescription: r.short_description || '',
+      fullDescription: r.full_description || '',
+      keyFeatures: Array.isArray(r.key_features) ? r.key_features : [],
+      specs: Array.isArray(r.specs) ? r.specs : [],
+      certifications: Array.isArray(r.certifications) ? r.certifications : ['CE', 'ISO 9001'],
+      warranty: r.warranty || '1-Year Commercial Warranty',
+      leadTimeDays: r.lead_time_days ?? 1,
+      weightKg: r.weight_kg !== null && r.weight_kg !== undefined ? Number(r.weight_kg) : 0,
+      isPopular: Boolean(r.is_popular),
+    };
+  } catch (err) {
+    console.warn('Failed to fetch product by id:', err);
+    return null;
+  }
 }
 
 /**

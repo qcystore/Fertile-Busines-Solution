@@ -162,6 +162,200 @@ app.get('/api/keep-alive', async (_req, res) => {
   }
 });
 
+// ============================================================================
+// SERVER-SIDE CACHED PRODUCT SEARCH INDEX (10-min in-memory + Vercel Edge CDN)
+// Avoids hitting Supabase on every search keystroke
+// ============================================================================
+interface SearchIndexEntry {
+  id: string;
+  sku: string;
+  name: string;
+  brand: string;
+  category: string;
+  retailPrice: number;
+  wholesalePrice: number;
+  wholesaleMoq: number;
+  image: string;
+  stockStatus: string;
+  skuLower: string;
+  nameLower: string;
+  brandLower: string;
+  categoryLower: string;
+}
+
+const SEARCH_INDEX_TTL_MS = 10 * 60 * 1000; // 10 minutes
+let searchIndexCache: SearchIndexEntry[] = [];
+let searchIndexLoadedAt = 0;
+let searchIndexPromise: Promise<SearchIndexEntry[]> | null = null;
+
+function invalidateSearchIndex() {
+  searchIndexLoadedAt = 0;
+}
+
+async function getSearchIndex(): Promise<SearchIndexEntry[]> {
+  const now = Date.now();
+  if (searchIndexCache.length > 0 && now - searchIndexLoadedAt < SEARCH_INDEX_TTL_MS) {
+    return searchIndexCache;
+  }
+
+  // Single-flight deduplication so concurrent cold requests never stampede Supabase
+  if (searchIndexPromise) {
+    return searchIndexPromise;
+  }
+
+  searchIndexPromise = (async () => {
+    const { supabaseUrl, anonKey, serviceRoleKey } = getSupabaseConfig();
+    const key = anonKey || serviceRoleKey;
+    if (!supabaseUrl || !key) {
+      return searchIndexCache;
+    }
+
+    const client = createClient(supabaseUrl, key, {
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
+
+    const loaded: SearchIndexEntry[] = [];
+    const pageSize = 1000;
+    const maxRows = 15000;
+
+    for (let offset = 0; offset < maxRows; offset += pageSize) {
+      const { data, error } = await client
+        .from('products')
+        .select(`
+          id,
+          sku,
+          name,
+          brand,
+          retail_price,
+          wholesale_price,
+          wholesale_moq,
+          image_url,
+          stock_status,
+          categories ( name )
+        `)
+        .eq('is_published', true)
+        .order('sl_no', { ascending: true, nullsFirst: false })
+        .range(offset, offset + pageSize - 1);
+
+      if (error || !data || data.length === 0) {
+        break;
+      }
+
+      for (const row of data as any[]) {
+        const sku = String(row.sku || '').trim();
+        const name = String(row.name || '').trim();
+        const brand = String(row.brand || '').trim();
+        const category = String(row.categories?.name || 'Industrial Tools').trim();
+        loaded.push({
+          id: row.id,
+          sku,
+          name,
+          brand,
+          category,
+          retailPrice: Number(row.retail_price) || 0,
+          wholesalePrice: Number(row.wholesale_price) || 0,
+          wholesaleMoq: Number(row.wholesale_moq) || 1,
+          image: row.image_url || '',
+          stockStatus: row.stock_status || 'in-stock',
+          skuLower: sku.toLowerCase(),
+          nameLower: name.toLowerCase(),
+          brandLower: brand.toLowerCase(),
+          categoryLower: category.toLowerCase(),
+        });
+      }
+
+      if (data.length < pageSize) {
+        break;
+      }
+    }
+
+    if (loaded.length > 0) {
+      searchIndexCache = loaded;
+      searchIndexLoadedAt = Date.now();
+    }
+
+    return searchIndexCache;
+  })().finally(() => {
+    searchIndexPromise = null;
+  });
+
+  return searchIndexPromise;
+}
+
+app.get('/api/products/search', async (req, res) => {
+  try {
+    const rawQuery = typeof req.query.q === 'string' ? req.query.q : '';
+    const trimmed = rawQuery.trim().slice(0, 80);
+    const rawLimit = Number(req.query.limit);
+    const limit = Number.isFinite(rawLimit) ? Math.min(20, Math.max(1, Math.floor(rawLimit))) : 8;
+
+    // Edge cache responses on Vercel CDN for 5 minutes (stale-while-revalidate 10 minutes)
+    res.setHeader('Cache-Control', 'public, s-maxage=300, stale-while-revalidate=600');
+
+    if (trimmed.length < 2) {
+      return res.json({ results: [], total: 0, cached: true });
+    }
+
+    const wasWarm = searchIndexCache.length > 0 && Date.now() - searchIndexLoadedAt < SEARCH_INDEX_TTL_MS;
+    const index = await getSearchIndex();
+
+    const qLower = trimmed.toLowerCase();
+    const tokens = qLower.split(/\s+/).filter(Boolean);
+
+    const scored: { item: SearchIndexEntry; score: number }[] = [];
+
+    for (const item of index) {
+      let score = 0;
+
+      if (item.skuLower === qLower) {
+        score = 100;
+      } else if (item.skuLower.startsWith(qLower)) {
+        score = 85;
+      } else if (item.skuLower.includes(qLower)) {
+        score = 70;
+      } else if (item.nameLower.startsWith(qLower)) {
+        score = 55;
+      } else if (item.nameLower.includes(qLower)) {
+        score = 45;
+      } else if (item.brandLower.includes(qLower) || item.categoryLower.includes(qLower)) {
+        score = 25;
+      } else if (tokens.length > 1) {
+        const haystack = `${item.skuLower} ${item.nameLower} ${item.brandLower} ${item.categoryLower}`;
+        if (tokens.every((t) => haystack.includes(t))) {
+          score = 35;
+        }
+      }
+
+      if (score > 0) {
+        scored.push({ item, score });
+      }
+    }
+
+    scored.sort((a, b) => b.score - a.score);
+
+    const results = scored.slice(0, limit).map(({ item }) => ({
+      id: item.id,
+      sku: item.sku,
+      name: item.name,
+      brand: item.brand,
+      category: item.category,
+      retailPrice: item.retailPrice,
+      wholesalePrice: item.wholesalePrice,
+      wholesaleMoq: item.wholesaleMoq,
+      image: item.image,
+      stockStatus: item.stockStatus,
+    }));
+
+    return res.json({
+      results,
+      total: scored.length,
+      cached: wasWarm,
+    });
+  } catch (err: any) {
+    return res.status(500).json({ results: [], total: 0, error: err?.message || 'Search failed' });
+  }
+});
+
 // Check Admin Supabase Status
 app.get('/api/admin/status', requireAdmin, async (_req, res) => {
   const { supabaseUrl, serviceRoleKey } = getSupabaseConfig();
@@ -486,6 +680,8 @@ app.post('/api/admin/products/bulk-import', requireAdmin, async (req, res) => {
       }
     }
 
+    invalidateSearchIndex();
+
     return res.json({
       success: true,
       count: totalInserted,
@@ -598,6 +794,8 @@ app.post('/api/admin/product/save', requireAdmin, async (req, res) => {
       savedData = data?.[0];
     }
 
+    invalidateSearchIndex();
+
     return res.json({ success: true, product: savedData });
   } catch (err: any) {
     return res.status(500).json({ error: err.message });
@@ -626,6 +824,8 @@ app.post('/api/admin/product/delete', requireAdmin, async (req, res) => {
 
     const { data, error } = await query.select('id, sku');
     if (error) throw error;
+
+    invalidateSearchIndex();
 
     return res.json({ success: true, deletedCount: data?.length ?? 0 });
   } catch (err: any) {

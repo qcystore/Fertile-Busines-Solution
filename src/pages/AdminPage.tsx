@@ -2,7 +2,7 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { useQuote } from '../context/QuoteContext';
 import { CATEGORIES } from '../data/products';
 import { Product, WholesaleApplication } from '../types';
-import { supabase, verifyAdminAccess, getPaginatedProducts, getOverallProductCount } from '../lib/supabase';
+import { supabase, verifyAdminAccess, getPaginatedProducts, getOverallProductCount, clearClientSearchCache } from '../lib/supabase';
 import { processProductCsv } from '../lib/csvParser';
 import { Pagination } from '../components/Pagination';
 import { uploadToCloudinary } from '../lib/cloudinary';
@@ -291,6 +291,7 @@ export const AdminPage: React.FC = () => {
         setAdminProducts((prev) => prev.map((p) => (p.id === updated.id ? savedProduct : p)));
         setProductsList((prev) => prev.map((p) => (p.id === updated.id ? savedProduct : p)));
         setEditingProduct(savedProduct);
+        clearClientSearchCache();
         fetchAdminProducts();
         refreshProducts();
       } else {
@@ -323,6 +324,7 @@ export const AdminPage: React.FC = () => {
         setAdminProducts((prev) => prev.filter((p) => p.id !== prod.id));
         setProductsList((prev) => prev.filter((p) => p.id !== prod.id));
         setEditingProduct((curr) => (curr?.id === prod.id ? null : curr));
+        clearClientSearchCache();
         getOverallProductCount().then(setOverallCatalogCount).catch(() => {});
         fetchAdminProducts();
         refreshProducts();
@@ -507,6 +509,7 @@ export const AdminPage: React.FC = () => {
         showToast(`Bulk import failed: ${e?.message || 'Network error'}`, 'warning');
       }
 
+      clearClientSearchCache();
       setProductsList(parsed.products);
       setIsCsvModalOpen(false);
       setCsvText('');
@@ -597,6 +600,7 @@ export const AdminPage: React.FC = () => {
       image: '',
       shortDescription: '',
     });
+    clearClientSearchCache();
     getOverallProductCount().then(setOverallCatalogCount).catch(() => {});
     fetchAdminProducts();
     refreshProducts();
