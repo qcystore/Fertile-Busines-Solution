@@ -116,8 +116,8 @@ export const ProductDetailModal: React.FC = () => {
                   alt={selectedProduct.name}
                   category={selectedProduct.category}
                   brand={selectedProduct.brand}
-                  className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                  containerClassName="w-full h-full relative flex items-center justify-center bg-gradient-to-b from-slate-100 to-slate-200/90 overflow-hidden"
+                  className="w-full h-full object-contain"
+                  containerClassName="w-full h-full relative flex items-center justify-center bg-slate-100 overflow-hidden"
                 />
 
                 <div className="absolute bottom-3 right-3 bg-slate-900/90 text-amber-400 text-xs px-2 py-0.5 rounded font-bold pointer-events-none">

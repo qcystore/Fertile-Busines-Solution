@@ -53,8 +53,8 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, index = 0 }) 
           category={product.category}
           brand={product.brand}
           priority={index < 2}
-          className="w-full h-full object-cover object-center group-hover:scale-105 transition-transform duration-500"
-          containerClassName="w-full h-full relative flex items-center justify-center bg-gradient-to-b from-slate-100 to-slate-200/90 overflow-hidden"
+          className="w-full h-full object-contain"
+          containerClassName="w-full h-full relative flex items-center justify-center bg-slate-100 overflow-hidden"
         />
 
         {/* SKU Pill Top Left */}

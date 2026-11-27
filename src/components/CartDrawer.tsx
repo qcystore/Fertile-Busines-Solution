@@ -149,7 +149,7 @@ export const CartDrawer: React.FC = () => {
                                   alt={item.product.name}
                                   category={item.product.category}
                                   brand={item.product.brand}
-                                  className="w-full h-full object-cover"
+                                  className="w-full h-full object-contain"
                                 />
                               </div>
                               <div className="flex-1 min-w-0">

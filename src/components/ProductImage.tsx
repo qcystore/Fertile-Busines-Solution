@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { 
   Zap, 
   Droplets, 
@@ -20,6 +20,7 @@ interface ProductImageProps {
   width?: number;
   height?: number;
   sizes?: string;
+  blurBackground?: boolean;
 }
 
 const FALLBACK_CATEGORY_ICONS: Record<string, React.ReactNode> = {
@@ -52,15 +53,21 @@ export const ProductImage: React.FC<ProductImageProps> = ({
   alt,
   category = '',
   brand = '',
-  className = 'w-full h-full object-cover',
-  containerClassName = 'w-full h-full relative flex items-center justify-center bg-gradient-to-b from-slate-100 to-slate-200/80 overflow-hidden',
+  className = 'w-full h-full object-contain',
+  containerClassName = 'w-full h-full relative flex items-center justify-center bg-slate-100 overflow-hidden',
   priority = false,
   width = 600,
   height = 600,
   sizes = '(max-width: 640px) 100vw, (max-width: 1024px) 50vw, 400px',
+  blurBackground = true,
 }) => {
   const [hasError, setHasError] = useState(false);
   const [isLoaded, setIsLoaded] = useState(false);
+
+  useEffect(() => {
+    setHasError(false);
+    setIsLoaded(false);
+  }, [src]);
 
   const icon = FALLBACK_CATEGORY_ICONS[category] || <Package className="w-12 h-12 text-amber-500/80 stroke-[1.5]" />;
 
@@ -92,7 +99,7 @@ export const ProductImage: React.FC<ProductImageProps> = ({
     <div className={containerClassName}>
       {/* Real UI Shimmer Skeleton */}
       {!isLoaded && !priority && (
-        <div className="absolute inset-0 bg-gradient-to-br from-slate-100 via-slate-200/90 to-slate-100 overflow-hidden flex items-center justify-center">
+        <div className="absolute inset-0 z-[2] bg-gradient-to-br from-slate-100 via-slate-200/90 to-slate-100 overflow-hidden flex items-center justify-center">
           <div className="absolute inset-0 bg-gradient-to-r from-transparent via-white/50 to-transparent -translate-x-full animate-[shimmer_1.5s_infinite]" />
           <div className="w-12 h-12 rounded-xl bg-slate-200/80 flex items-center justify-center opacity-40">
             {icon}
@@ -100,6 +107,28 @@ export const ProductImage: React.FC<ProductImageProps> = ({
         </div>
       )}
 
+      {/* Soft Blurred Image Backdrop (fills empty letterbox margins cleanly without cropping the product) */}
+      {blurBackground && (
+        <>
+          <img
+            src={optimizedSrc}
+            alt=""
+            aria-hidden="true"
+            referrerPolicy="no-referrer"
+            loading={priority ? 'eager' : 'lazy'}
+            decoding="async"
+            className={`absolute inset-0 w-full h-full object-cover scale-125 blur-xl brightness-95 pointer-events-none select-none transition-opacity duration-300 ${
+              isLoaded || priority ? 'opacity-65' : 'opacity-0'
+            }`}
+          />
+          <div
+            className="absolute inset-0 bg-white/25 pointer-events-none"
+            aria-hidden="true"
+          />
+        </>
+      )}
+
+      {/* Crisp Unzoomed Foreground Product Image */}
       <img
         src={optimizedSrc}
         srcSet={srcSet}
@@ -113,7 +142,7 @@ export const ProductImage: React.FC<ProductImageProps> = ({
         fetchPriority={priority ? 'high' : 'auto'}
         onLoad={() => setIsLoaded(true)}
         onError={() => setHasError(true)}
-        className={`${className} ${isLoaded || priority ? 'opacity-100' : 'opacity-0'} transition-opacity duration-300`}
+        className={`relative z-[1] ${className} ${isLoaded || priority ? 'opacity-100' : 'opacity-0'} transition-opacity duration-300`}
       />
     </div>
   );

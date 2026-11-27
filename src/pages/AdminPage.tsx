@@ -874,9 +874,13 @@ export const AdminPage: React.FC = () => {
                               onClick={() => openProductEditor(prod)}
                               className="flex items-center gap-3 text-left group cursor-pointer"
                             >
-                              <div className="w-10 h-10 rounded-lg bg-slate-100 border border-slate-200 shrink-0 overflow-hidden flex items-center justify-center">
+                              <div className="relative w-10 h-10 rounded-lg bg-slate-100 border border-slate-200 shrink-0 overflow-hidden flex items-center justify-center">
                                 {prod.image && prod.image.trim() !== '' ? (
-                                  <img src={prod.image} alt={prod.name} className="w-full h-full object-cover" onError={(e) => { e.currentTarget.style.display = 'none'; }} />
+                                  <>
+                                    <img src={prod.image} alt="" aria-hidden="true" className="absolute inset-0 w-full h-full object-cover scale-125 blur-md opacity-60 pointer-events-none" onError={(e) => { e.currentTarget.style.display = 'none'; }} />
+                                    <div className="absolute inset-0 bg-white/20 pointer-events-none" aria-hidden="true" />
+                                    <img src={prod.image} alt={prod.name} className="relative z-[1] w-full h-full object-contain" onError={(e) => { e.currentTarget.style.display = 'none'; }} />
+                                  </>
                                 ) : (
                                   <Package className="w-5 h-5 text-amber-500/80 stroke-[1.5]" />
                                 )}
@@ -1401,11 +1405,18 @@ export const AdminPage: React.FC = () => {
                         <>
                           <img
                             src={editingProduct.image}
+                            alt=""
+                            aria-hidden="true"
+                            className="absolute inset-0 w-full h-full object-cover scale-125 blur-xl brightness-95 opacity-65 pointer-events-none select-none"
+                          />
+                          <div className="absolute inset-0 bg-white/25 pointer-events-none" aria-hidden="true" />
+                          <img
+                            src={editingProduct.image}
                             alt={editingProduct.name}
-                            className="w-full h-full object-contain p-2 pointer-events-none"
+                            className="relative z-[1] w-full h-full object-contain pointer-events-none"
                           />
                           <div
-                            className={`absolute inset-0 flex flex-col items-center justify-center gap-1.5 bg-slate-900/65 text-white text-center px-4 transition-opacity ${
+                            className={`absolute inset-0 z-[2] flex flex-col items-center justify-center gap-1.5 bg-slate-900/65 text-white text-center px-4 transition-opacity ${
                               dragTarget === 'primary' ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
                             }`}
                           >
@@ -1542,9 +1553,12 @@ export const AdminPage: React.FC = () => {
                               onDrop={(e) => handlePhotoDrop(e, 'gallery', idx)}
                               className="flex items-center gap-1.5"
                             >
-                              <div className="w-8 h-8 rounded border border-slate-200 bg-slate-50 overflow-hidden shrink-0 flex items-center justify-center">
+                              <div className="relative w-8 h-8 rounded border border-slate-200 bg-slate-50 overflow-hidden shrink-0 flex items-center justify-center">
                                 {imgUrl ? (
-                                  <img src={imgUrl} alt="" className="w-full h-full object-cover" />
+                                  <>
+                                    <img src={imgUrl} alt="" aria-hidden="true" className="absolute inset-0 w-full h-full object-cover scale-125 blur-sm opacity-60 pointer-events-none" />
+                                    <img src={imgUrl} alt="" className="relative z-[1] w-full h-full object-contain" />
+                                  </>
                                 ) : (
                                   <ImageIcon className="w-3.5 h-3.5 text-slate-300" />
                                 )}

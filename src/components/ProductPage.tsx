@@ -170,8 +170,8 @@ export const ProductPage: React.FC = () => {
               alt={`${product.name} - View ${activeImageIndex + 1}`}
               category={product.category}
               brand={product.brand}
-              className="w-full h-full object-cover transition-transform duration-300 hover:scale-105"
-              containerClassName="w-full h-full relative flex items-center justify-center bg-gradient-to-b from-slate-100 to-slate-200/80 overflow-hidden"
+              className="w-full h-full object-contain"
+              containerClassName="w-full h-full relative flex items-center justify-center bg-slate-100 overflow-hidden"
             />
 
             {/* Top Left Chips: SKU & Brand */}
@@ -208,10 +208,13 @@ export const ProductPage: React.FC = () => {
                   aria-label={`View photo ${idx + 1} of ${allImages.length}`}
                 >
                   {img && img.trim() !== '' ? (
-                    <img 
-                      src={img} 
-                      alt={`${product.sku} angle ${idx + 1}`} 
-                      className="w-full h-full object-cover" 
+                    <ProductImage
+                      src={img}
+                      alt={`${product.sku} angle ${idx + 1}`}
+                      category={product.category}
+                      brand={product.brand}
+                      className="w-full h-full object-contain"
+                      containerClassName="w-full h-full relative flex items-center justify-center bg-slate-100 overflow-hidden"
                     />
                   ) : (
                     <div className="w-full h-full bg-slate-100 flex items-center justify-center">
@@ -608,13 +611,13 @@ export const ProductPage: React.FC = () => {
               className="group bg-white rounded-xl border border-slate-200 hover:border-amber-500/80 p-3 sm:p-4 cursor-pointer transition-all hover:shadow-md flex flex-col justify-between"
             >
               <div className="space-y-2">
-                <div className="aspect-square bg-slate-100 rounded-lg overflow-hidden flex items-center justify-center p-2">
+                <div className="aspect-square bg-slate-100 rounded-lg overflow-hidden flex items-center justify-center">
                   <ProductImage 
                     src={relProduct.image} 
                     alt={relProduct.name}
                     category={relProduct.category}
                     brand={relProduct.brand}
-                    className="w-full h-full object-contain group-hover:scale-105 transition-transform"
+                    className="w-full h-full object-contain"
                   />
                 </div>
                 <div className="text-[10px] text-slate-500">{relProduct.sku}</div>
