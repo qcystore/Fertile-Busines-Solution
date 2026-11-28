@@ -1,5 +1,4 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { CATEGORIES } from '../data/products';
 import { ProductCard } from './ProductCard';
 import { Pagination } from './Pagination';
 import { useQuote } from '../context/QuoteContext';
@@ -14,6 +13,7 @@ export const AllProductsPage: React.FC = () => {
     setSearchQuery,
     selectedCategory,
     setSelectedCategory,
+    categories,
   } = useQuote();
 
   // Server-Side Pagination State
@@ -128,7 +128,7 @@ export const AllProductsPage: React.FC = () => {
                 onChange={(e) => setSelectedCategory(e.target.value)}
                 className="w-full appearance-none bg-white border border-slate-300 rounded-lg px-3.5 py-2.5 pr-9 text-xs font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900 shadow-2xs"
               >
-                {CATEGORIES.map((cat, idx) => (
+                {categories.map((cat, idx) => (
                   <option key={idx} value={cat}>
                     {cat}
                   </option>
@@ -140,7 +140,7 @@ export const AllProductsPage: React.FC = () => {
 
           {/* Desktop Filter Pills (>= md) */}
           <div className="hidden md:flex items-center gap-1.5 flex-wrap">
-            {CATEGORIES.map((cat, idx) => {
+            {categories.map((cat, idx) => {
               const isSelected = selectedCategory === cat;
               return (
                 <button

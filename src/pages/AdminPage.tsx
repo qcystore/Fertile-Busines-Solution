@@ -1,6 +1,5 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { useQuote } from '../context/QuoteContext';
-import { CATEGORIES } from '../data/products';
 import { Product, WholesaleApplication } from '../types';
 import { supabase, verifyAdminAccess, getPaginatedProducts, getOverallProductCount, clearClientSearchCache } from '../lib/supabase';
 import { processProductCsv } from '../lib/csvParser';
@@ -27,8 +26,35 @@ import {
   Trash2, 
   ShieldCheck, 
   Shield, 
-  Loader2
+  Loader2,
+  Tags,
+  CornerDownRight
 } from 'lucide-react';
+
+interface AdminSubcategoryItem {
+  id: string;
+  name: string;
+  description: string;
+  productCount: number;
+}
+
+interface AdminCategoryItem {
+  id: string;
+  name: string;
+  slug: string;
+  description: string;
+  productCount: number;
+  created_at?: string;
+  subcategories: AdminSubcategoryItem[];
+}
+
+const getEffectiveSubcategory = (category: string, subcategory?: string): string => {
+  const cleanSub = (subcategory || '').trim();
+  if (!cleanSub || cleanSub.toLowerCase() === (category || '').trim().toLowerCase()) {
+    return '';
+  }
+  return cleanSub;
+};
 
 export const AdminPage: React.FC = () => {
   const { 
@@ -38,7 +64,10 @@ export const AdminPage: React.FC = () => {
     navigateTo,
     products,
     refreshProducts,
-    currentUser
+    currentUser,
+    categories,
+    subcategoriesByCategory,
+    refreshCategories
   } = useQuote();
 
   // Admin Access Verification against Supabase
@@ -75,7 +104,33 @@ export const AdminPage: React.FC = () => {
     return () => { isMounted = false; };
   }, [currentUser]);
 
-  const [activeTab, setActiveTab] = useState<'products' | 'edit-product' | 'financials' | 'quotes' | 'applications' | 'users'>('products');
+  const [activeTab, setActiveTab] = useState<'products' | 'categories' | 'edit-product' | 'financials' | 'quotes' | 'applications' | 'users'>('products');
+
+  // Categories & Subcategories Management State
+  const [adminCategories, setAdminCategories] = useState<AdminCategoryItem[]>([]);
+  const [isCategoriesLoading, setIsCategoriesLoading] = useState(false);
+  const [newCategoryName, setNewCategoryName] = useState('');
+  const [newCategoryDescription, setNewCategoryDescription] = useState('');
+  const [isCreatingCategory, setIsCreatingCategory] = useState(false);
+  const [deletingCategoryId, setDeletingCategoryId] = useState<string | null>(null);
+
+  // Edit Main Category State
+  const [editingCategoryId, setEditingCategoryId] = useState<string | null>(null);
+  const [editCategoryName, setEditCategoryName] = useState('');
+  const [editCategoryDescription, setEditCategoryDescription] = useState('');
+  const [isSavingCategory, setIsSavingCategory] = useState(false);
+
+  // Subcategory Create / Edit / Delete State
+  const [addingSubForCategoryId, setAddingSubForCategoryId] = useState<string | null>(null);
+  const [newSubName, setNewSubName] = useState('');
+  const [newSubDescription, setNewSubDescription] = useState('');
+  const [isCreatingSub, setIsCreatingSub] = useState(false);
+
+  const [editingSub, setEditingSub] = useState<{ parentId: string; id: string } | null>(null);
+  const [editSubName, setEditSubName] = useState('');
+  const [editSubDescription, setEditSubDescription] = useState('');
+  const [isSavingSub, setIsSavingSub] = useState(false);
+  const [deletingSubId, setDeletingSubId] = useState<string | null>(null);
 
   // Users Management State
   const [usersList, setUsersList] = useState<any[]>([]);
@@ -165,6 +220,266 @@ export const AdminPage: React.FC = () => {
     }
   };
 
+  const fetchAdminCategories = async () => {
+    setIsCategoriesLoading(true);
+    try {
+      const headers = await getAdminAuthHeaders();
+      const res = await fetch('/api/admin/categories', { headers });
+      const data = await parseApiResponse(res);
+      if (res.ok && Array.isArray(data.categories)) {
+        setAdminCategories(data.categories);
+      } else if (data.error) {
+        showToast(data.error, 'warning');
+      }
+    } catch (err: any) {
+      console.error('Failed to fetch admin categories:', err);
+    } finally {
+      setIsCategoriesLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (isAuthorizedAdmin && activeTab === 'categories') {
+      fetchAdminCategories();
+    }
+  }, [isAuthorizedAdmin, activeTab]);
+
+  const handleCreateCategory = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanName = newCategoryName.trim();
+    if (cleanName.length < 2) {
+      showToast('Please enter a category name (at least 2 characters).', 'warning');
+      return;
+    }
+
+    setIsCreatingCategory(true);
+    try {
+      const headers = await getAdminAuthHeaders();
+      const res = await fetch('/api/admin/categories', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          name: cleanName,
+          description: newCategoryDescription.trim(),
+        }),
+      });
+      const data = await parseApiResponse(res);
+      if (res.ok && data.success) {
+        setNewCategoryName('');
+        setNewCategoryDescription('');
+        clearClientSearchCache();
+        await Promise.all([fetchAdminCategories(), refreshCategories(true)]);
+        showToast(`Category "${data.category?.name || cleanName}" created and now available across the catalog!`, 'success');
+      } else {
+        showToast(data.error || 'Failed to create category', 'warning');
+      }
+    } catch (err: any) {
+      showToast(`Error creating category: ${err.message}`, 'warning');
+    } finally {
+      setIsCreatingCategory(false);
+    }
+  };
+
+  const startEditCategory = (cat: AdminCategoryItem) => {
+    setEditingCategoryId(cat.id);
+    setEditCategoryName(cat.name);
+    setEditCategoryDescription(cat.description || '');
+    setAddingSubForCategoryId(null);
+    setEditingSub(null);
+  };
+
+  const handleUpdateCategory = async (e: React.FormEvent, cat: AdminCategoryItem) => {
+    e.preventDefault();
+    const cleanName = editCategoryName.trim();
+    if (cleanName.length < 2) {
+      showToast('Category name must be at least 2 characters.', 'warning');
+      return;
+    }
+
+    setIsSavingCategory(true);
+    try {
+      const headers = await getAdminAuthHeaders();
+      const res = await fetch(`/api/admin/categories/${encodeURIComponent(cat.id)}`, {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({
+          name: cleanName,
+          description: editCategoryDescription.trim(),
+        }),
+      });
+      const data = await parseApiResponse(res);
+      if (res.ok && data.success) {
+        const updatedName = data.category?.name || cleanName;
+        if (categoryFilter === cat.name) setCategoryFilter(updatedName);
+        if (bulkClassifyCategory === cat.name) setBulkClassifyCategory(updatedName);
+        setEditingCategoryId(null);
+        clearClientSearchCache();
+        await Promise.all([fetchAdminCategories(), refreshCategories(true)]);
+        fetchAdminProducts();
+        refreshProducts();
+        showToast(`Updated main category to "${updatedName}"`, 'success');
+      } else {
+        showToast(data.error || 'Failed to update category', 'warning');
+      }
+    } catch (err: any) {
+      showToast(`Error updating category: ${err.message}`, 'warning');
+    } finally {
+      setIsSavingCategory(false);
+    }
+  };
+
+  const handleCreateSubcategory = async (e: React.FormEvent, parentCat: AdminCategoryItem) => {
+    e.preventDefault();
+    const cleanName = newSubName.trim();
+    if (cleanName.length < 2) {
+      showToast('Please enter a subcategory name (at least 2 characters).', 'warning');
+      return;
+    }
+
+    setIsCreatingSub(true);
+    try {
+      const headers = await getAdminAuthHeaders();
+      const res = await fetch(`/api/admin/categories/${encodeURIComponent(parentCat.id)}/subcategories`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          name: cleanName,
+          description: newSubDescription.trim(),
+        }),
+      });
+      const data = await parseApiResponse(res);
+      if (res.ok && data.success) {
+        setNewSubName('');
+        setNewSubDescription('');
+        setAddingSubForCategoryId(null);
+        clearClientSearchCache();
+        await Promise.all([fetchAdminCategories(), refreshCategories(true)]);
+        showToast(`Added subcategory "${data.subcategory?.name || cleanName}" under ${parentCat.name}`, 'success');
+      } else {
+        showToast(data.error || 'Failed to add subcategory', 'warning');
+      }
+    } catch (err: any) {
+      showToast(`Error creating subcategory: ${err.message}`, 'warning');
+    } finally {
+      setIsCreatingSub(false);
+    }
+  };
+
+  const startEditSubcategory = (parentId: string, sub: AdminSubcategoryItem) => {
+    setEditingSub({ parentId, id: sub.id });
+    setEditSubName(sub.name);
+    setEditSubDescription(sub.description || '');
+    setEditingCategoryId(null);
+    setAddingSubForCategoryId(null);
+  };
+
+  const handleUpdateSubcategory = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingSub) return;
+    const cleanName = editSubName.trim();
+    if (cleanName.length < 2) {
+      showToast('Subcategory name must be at least 2 characters.', 'warning');
+      return;
+    }
+
+    setIsSavingSub(true);
+    try {
+      const headers = await getAdminAuthHeaders();
+      const res = await fetch(
+        `/api/admin/categories/${encodeURIComponent(editingSub.parentId)}/subcategories/${encodeURIComponent(editingSub.id)}`,
+        {
+          method: 'PUT',
+          headers,
+          body: JSON.stringify({
+            name: cleanName,
+            description: editSubDescription.trim(),
+          }),
+        }
+      );
+      const data = await parseApiResponse(res);
+      if (res.ok && data.success) {
+        setEditingSub(null);
+        clearClientSearchCache();
+        await Promise.all([fetchAdminCategories(), refreshCategories(true)]);
+        fetchAdminProducts();
+        refreshProducts();
+        showToast(`Updated subcategory to "${data.subcategory?.name || cleanName}"`, 'success');
+      } else {
+        showToast(data.error || 'Failed to update subcategory', 'warning');
+      }
+    } catch (err: any) {
+      showToast(`Error updating subcategory: ${err.message}`, 'warning');
+    } finally {
+      setIsSavingSub(false);
+    }
+  };
+
+  const handleDeleteSubcategory = async (parentCat: AdminCategoryItem, sub: AdminSubcategoryItem) => {
+    const confirmMsg =
+      sub.productCount > 0
+        ? `Delete subcategory "${sub.name}"? Its ${sub.productCount} assigned product${sub.productCount === 1 ? '' : 's'} will stay safely inside "${parentCat.name}".`
+        : `Delete subcategory "${sub.name}" from "${parentCat.name}"?`;
+    if (!window.confirm(confirmMsg)) return;
+
+    setDeletingSubId(sub.id);
+    try {
+      const headers = await getAdminAuthHeaders();
+      const res = await fetch(
+        `/api/admin/categories/${encodeURIComponent(parentCat.id)}/subcategories/${encodeURIComponent(sub.id)}`,
+        {
+          method: 'DELETE',
+          headers,
+        }
+      );
+      const data = await parseApiResponse(res);
+      if (res.ok && data.success) {
+        clearClientSearchCache();
+        await Promise.all([fetchAdminCategories(), refreshCategories(true)]);
+        fetchAdminProducts();
+        refreshProducts();
+        showToast(`Removed subcategory "${sub.name}"`, 'info');
+      } else {
+        showToast(data.error || 'Failed to delete subcategory', 'warning');
+      }
+    } catch (err: any) {
+      showToast(`Delete failed: ${err.message}`, 'warning');
+    } finally {
+      setDeletingSubId(null);
+    }
+  };
+
+  const handleDeleteCategory = async (cat: { id: string; name: string; productCount: number }) => {
+    if (cat.productCount > 0) {
+      showToast(
+        `Cannot delete "${cat.name}" while ${cat.productCount} product${cat.productCount === 1 ? '' : 's'} are assigned to it. Move them first.`,
+        'warning'
+      );
+      return;
+    }
+    if (!window.confirm(`Delete empty category "${cat.name}"?`)) return;
+
+    setDeletingCategoryId(cat.id);
+    try {
+      const headers = await getAdminAuthHeaders();
+      const res = await fetch(`/api/admin/categories/${encodeURIComponent(cat.id)}`, {
+        method: 'DELETE',
+        headers,
+      });
+      const data = await parseApiResponse(res);
+      if (res.ok && data.success) {
+        clearClientSearchCache();
+        await Promise.all([fetchAdminCategories(), refreshCategories(true)]);
+        showToast(`Deleted category "${cat.name}"`, 'info');
+      } else {
+        showToast(data.error || 'Failed to delete category', 'warning');
+      }
+    } catch (err: any) {
+      showToast(`Delete failed: ${err.message}`, 'warning');
+    } finally {
+      setDeletingCategoryId(null);
+    }
+  };
+
   // Products State & Server-Side Pagination
   const [productsList, setProductsList] = useState<Product[]>(products);
   const [productSearch, setProductSearch] = useState('');
@@ -229,6 +544,7 @@ export const AdminPage: React.FC = () => {
   // Tool Classification State (inline + bulk)
   const [selectedProductIds, setSelectedProductIds] = useState<string[]>([]);
   const [bulkClassifyCategory, setBulkClassifyCategory] = useState<string>('Power Tools & Cordless');
+  const [bulkClassifySubcategory, setBulkClassifySubcategory] = useState<string>('');
   const [classifyingProductId, setClassifyingProductId] = useState<string | null>(null);
   const [isBulkClassifying, setIsBulkClassifying] = useState(false);
 
@@ -248,29 +564,36 @@ export const AdminPage: React.FC = () => {
     }
   };
 
-  const handleQuickClassify = async (prod: Product, nextCategory: string) => {
-    if (!nextCategory || nextCategory === prod.category) return;
+  const handleQuickClassify = async (prod: Product, nextCategory: string, nextSubcategory = '') => {
+    const currentEffectiveSub = getEffectiveSubcategory(prod.category, prod.subcategory);
+    const cleanNextSub = nextSubcategory.trim();
+    if (!nextCategory || (nextCategory === prod.category && cleanNextSub === currentEffectiveSub)) return;
     setClassifyingProductId(prod.id);
     try {
       const headers = await getAdminAuthHeaders();
       const res = await fetch('/api/admin/products/classify', {
         method: 'POST',
         headers,
-        body: JSON.stringify({ productIds: [prod.id], category: nextCategory }),
+        body: JSON.stringify({
+          productIds: [prod.id],
+          category: nextCategory,
+          subcategory: cleanNextSub,
+        }),
       });
       const data = await parseApiResponse(res);
       if (res.ok && data.success) {
         setAdminProducts((prev) =>
-          prev.map((p) => (p.id === prod.id ? { ...p, category: nextCategory, subcategory: nextCategory } : p))
+          prev.map((p) => (p.id === prod.id ? { ...p, category: nextCategory, subcategory: cleanNextSub } : p))
         );
         setProductsList((prev) =>
-          prev.map((p) => (p.id === prod.id ? { ...p, category: nextCategory, subcategory: nextCategory } : p))
+          prev.map((p) => (p.id === prod.id ? { ...p, category: nextCategory, subcategory: cleanNextSub } : p))
         );
         if (editingProduct?.id === prod.id) {
-          setEditingProduct((prev) => (prev ? { ...prev, category: nextCategory, subcategory: nextCategory } : prev));
+          setEditingProduct((prev) => (prev ? { ...prev, category: nextCategory, subcategory: cleanNextSub } : prev));
         }
         clearClientSearchCache();
-        showToast(`Classified ${prod.sku} under ${nextCategory}`, 'success');
+        const targetLabel = cleanNextSub ? `${nextCategory} › ${cleanNextSub}` : nextCategory;
+        showToast(`Classified ${prod.sku} under ${targetLabel}`, 'success');
         if (categoryFilter !== 'All Categories' && categoryFilter !== nextCategory) {
           fetchAdminProducts();
         }
@@ -289,15 +612,22 @@ export const AdminPage: React.FC = () => {
     setIsBulkClassifying(true);
     try {
       const headers = await getAdminAuthHeaders();
+      const cleanSub = bulkClassifySubcategory.trim();
       const res = await fetch('/api/admin/products/classify', {
         method: 'POST',
         headers,
-        body: JSON.stringify({ productIds: selectedProductIds, category: bulkClassifyCategory }),
+        body: JSON.stringify({
+          productIds: selectedProductIds,
+          category: bulkClassifyCategory,
+          subcategory: cleanSub,
+        }),
       });
       const data = await parseApiResponse(res);
       if (res.ok && data.success) {
-        showToast(`Classified ${data.updatedCount || selectedProductIds.length} products into ${bulkClassifyCategory}`, 'success');
+        const targetLabel = cleanSub ? `${bulkClassifyCategory} › ${cleanSub}` : bulkClassifyCategory;
+        showToast(`Classified ${data.updatedCount || selectedProductIds.length} products into ${targetLabel}`, 'success');
         setSelectedProductIds([]);
+        setBulkClassifySubcategory('');
         clearClientSearchCache();
         fetchAdminProducts();
         refreshProducts();
@@ -312,7 +642,10 @@ export const AdminPage: React.FC = () => {
   };
 
   const openProductEditor = (prod: Product) => {
-    setEditingProduct({ ...prod });
+    setEditingProduct({
+      ...prod,
+      subcategory: getEffectiveSubcategory(prod.category, prod.subcategory),
+    });
     setActiveTab('edit-product');
   };
 
@@ -322,6 +655,7 @@ export const AdminPage: React.FC = () => {
     name: '',
     brand: '',
     category: 'Power Tools & Cordless',
+    subcategory: '',
     retailPrice: 0,
     wholesalePrice: 0,
     wholesaleMoq: 1,
@@ -629,7 +963,7 @@ export const AdminPage: React.FC = () => {
       name: newProductForm.name,
       brand: newProductForm.brand || 'TOTAL',
       category: newProductForm.category,
-      subcategory: newProductForm.category,
+      subcategory: newProductForm.subcategory.trim(),
       retailPrice: Number(newProductForm.retailPrice),
       wholesalePrice: Number(newProductForm.wholesalePrice || Math.round(newProductForm.retailPrice * 0.85)),
       wholesaleTiers: [
@@ -684,6 +1018,7 @@ export const AdminPage: React.FC = () => {
       name: '',
       brand: '',
       category: 'Power Tools & Cordless',
+      subcategory: '',
       retailPrice: 0,
       wholesalePrice: 0,
       wholesaleMoq: 1,
@@ -823,6 +1158,18 @@ export const AdminPage: React.FC = () => {
           </button>
 
           <button
+            onClick={() => setActiveTab('categories')}
+            className={`px-4 py-2.5 text-xs font-bold border-b-2 transition-colors whitespace-nowrap flex items-center gap-2 ${
+              activeTab === 'categories'
+                ? 'border-amber-500 text-amber-900 bg-amber-50/50'
+                : 'border-transparent text-slate-600 hover:text-slate-900 hover:border-slate-300'
+            }`}
+          >
+            <Tags className="w-4 h-4 text-amber-600" />
+            <span>Categories ({categories.filter((c) => c !== 'All Categories').length})</span>
+          </button>
+
+          <button
             onClick={() => setActiveTab('edit-product')}
             className={`px-4 py-2.5 text-xs font-bold border-b-2 transition-colors whitespace-nowrap flex items-center gap-2 ${
               activeTab === 'edit-product'
@@ -907,10 +1254,19 @@ export const AdminPage: React.FC = () => {
                   aria-label="Filter by category"
                   className="px-3 py-2 text-xs font-medium bg-white border border-slate-200 rounded-lg text-slate-800 focus:outline-hidden focus:ring-2 focus:ring-amber-500 shadow-2xs"
                 >
-                  {CATEGORIES.map(cat => (
+                  {categories.map(cat => (
                     <option key={cat} value={cat}>{cat}</option>
                   ))}
                 </select>
+
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('categories')}
+                  className="px-3 py-2 text-xs font-bold text-slate-800 bg-white hover:bg-amber-50 border border-slate-200 hover:border-amber-300 rounded-lg transition-colors inline-flex items-center gap-1.5 shadow-2xs cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5 text-amber-600" />
+                  <span>New Category</span>
+                </button>
 
                 <div className="text-xs text-slate-500 pl-1 flex items-center gap-1.5">
                   <span>
@@ -933,15 +1289,29 @@ export const AdminPage: React.FC = () => {
                   <span>{selectedProductIds.length} product{selectedProductIds.length === 1 ? '' : 's'} selected</span>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-slate-600 font-medium">Move to category:</span>
+                  <span className="text-slate-600 font-medium">Move to:</span>
                   <select
                     value={bulkClassifyCategory}
-                    onChange={(e) => setBulkClassifyCategory(e.target.value)}
-                    aria-label="Target category for bulk classification"
+                    onChange={(e) => {
+                      setBulkClassifyCategory(e.target.value);
+                      setBulkClassifySubcategory('');
+                    }}
+                    aria-label="Target main category for bulk classification"
                     className="px-2.5 py-1.5 text-xs font-semibold bg-white border border-amber-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
                   >
-                    {CATEGORIES.filter((c) => c !== 'All Categories').map((cat) => (
+                    {categories.filter((c) => c !== 'All Categories').map((cat) => (
                       <option key={cat} value={cat}>{cat}</option>
+                    ))}
+                  </select>
+                  <select
+                    value={bulkClassifySubcategory}
+                    onChange={(e) => setBulkClassifySubcategory(e.target.value)}
+                    aria-label="Target subcategory for bulk classification"
+                    className="px-2.5 py-1.5 text-xs font-semibold bg-white border border-amber-300 rounded-lg text-slate-800 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                  >
+                    <option value="">Main Category Only</option>
+                    {(subcategoriesByCategory[bulkClassifyCategory] || []).map((sub) => (
+                      <option key={sub} value={sub}>↳ {sub}</option>
                     ))}
                   </select>
                   <button
@@ -951,7 +1321,7 @@ export const AdminPage: React.FC = () => {
                     className="px-3 py-1.5 text-xs font-bold text-slate-950 bg-amber-500 hover:bg-amber-400 rounded-lg transition-colors inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                   >
                     {isBulkClassifying && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                    <span>Apply Category</span>
+                    <span>Apply</span>
                   </button>
                   <button
                     type="button"
@@ -1059,27 +1429,53 @@ export const AdminPage: React.FC = () => {
                             {prod.sku}
                           </td>
 
-                          {/* Inline Category Classification Dropdown */}
+                          {/* Inline Main Category & Subcategory Classification Dropdowns */}
                           <td className="py-3 px-4 text-slate-600">
-                            <div className="flex items-center gap-1.5">
-                              <select
-                                value={prod.category}
-                                disabled={classifyingProductId === prod.id}
-                                onChange={(e) => handleQuickClassify(prod, e.target.value)}
-                                aria-label={`Category for ${prod.name}`}
-                                className="max-w-[190px] px-2 py-1 rounded-md text-[11px] font-semibold bg-slate-50 hover:bg-white border border-slate-200 text-slate-800 focus:outline-none focus:ring-2 focus:ring-amber-500 cursor-pointer disabled:opacity-50"
-                              >
-                                {!CATEGORIES.includes(prod.category as any) && prod.category && (
-                                  <option value={prod.category}>{prod.category}</option>
-                                )}
-                                {CATEGORIES.filter((c) => c !== 'All Categories').map((cat) => (
-                                  <option key={cat} value={cat}>{cat}</option>
-                                ))}
-                              </select>
-                              {classifyingProductId === prod.id && (
-                                <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-600 shrink-0" />
-                              )}
-                            </div>
+                            {(() => {
+                              const availableSubs = subcategoriesByCategory[prod.category] || [];
+                              const effectiveSub = getEffectiveSubcategory(prod.category, prod.subcategory);
+                              const showSubSelect = availableSubs.length > 0 || Boolean(effectiveSub);
+                              return (
+                                <div className="flex items-start gap-1.5">
+                                  <div className="flex flex-col gap-1">
+                                    <select
+                                      value={prod.category}
+                                      disabled={classifyingProductId === prod.id}
+                                      onChange={(e) => handleQuickClassify(prod, e.target.value, '')}
+                                      aria-label={`Main category for ${prod.name}`}
+                                      className="max-w-[190px] px-2 py-1 rounded-md text-[11px] font-semibold bg-slate-50 hover:bg-white border border-slate-200 text-slate-800 focus:outline-none focus:ring-2 focus:ring-amber-500 cursor-pointer disabled:opacity-50"
+                                    >
+                                      {!categories.includes(prod.category) && prod.category && (
+                                        <option value={prod.category}>{prod.category}</option>
+                                      )}
+                                      {categories.filter((c) => c !== 'All Categories').map((cat) => (
+                                        <option key={cat} value={cat}>{cat}</option>
+                                      ))}
+                                    </select>
+                                    {showSubSelect && (
+                                      <select
+                                        value={effectiveSub}
+                                        disabled={classifyingProductId === prod.id}
+                                        onChange={(e) => handleQuickClassify(prod, prod.category, e.target.value)}
+                                        aria-label={`Subcategory for ${prod.name}`}
+                                        className="max-w-[190px] px-2 py-0.5 rounded-md text-[10px] font-medium bg-white border border-slate-200/90 text-slate-600 focus:outline-none focus:ring-2 focus:ring-amber-500 cursor-pointer disabled:opacity-50"
+                                      >
+                                        <option value="">Main Category Only</option>
+                                        {effectiveSub && !availableSubs.includes(effectiveSub) && (
+                                          <option value={effectiveSub}>↳ {effectiveSub}</option>
+                                        )}
+                                        {availableSubs.map((sub) => (
+                                          <option key={sub} value={sub}>↳ {sub}</option>
+                                        ))}
+                                      </select>
+                                    )}
+                                  </div>
+                                  {classifyingProductId === prod.id && (
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-600 shrink-0 mt-1" />
+                                  )}
+                                </div>
+                              );
+                            })()}
                           </td>
 
                           {/* Retail Price */}
@@ -1154,6 +1550,429 @@ export const AdminPage: React.FC = () => {
                   isLoading={isAdminProductsLoading}
                 />
               </div>
+            </div>
+          </div>
+        )}
+
+        {/* TAB: CATEGORIES & SUBCATEGORIES MANAGEMENT */}
+        {activeTab === 'categories' && (
+          <div className="space-y-6">
+            {/* Create New Main Category Card */}
+            <form
+              onSubmit={handleCreateCategory}
+              className="bg-white rounded-xl border border-slate-200/80 shadow-2xs p-5 space-y-4"
+            >
+              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                <div>
+                  <h2 className="text-sm font-black text-slate-900 flex items-center gap-2">
+                    <Tags className="w-4 h-4 text-amber-600" />
+                    <span>Create New Main Category</span>
+                  </h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Create main tool categories and organize subcategories underneath them. Products can be assigned directly to a main category or to any subcategory under it.
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+                <div className="md:col-span-4">
+                  <label className="block text-xs font-bold text-slate-700 mb-1" htmlFor="new-category-name">
+                    Main Category Name *
+                  </label>
+                  <input
+                    id="new-category-name"
+                    type="text"
+                    required
+                    minLength={2}
+                    maxLength={80}
+                    value={newCategoryName}
+                    onChange={(e) => setNewCategoryName(e.target.value)}
+                    placeholder="e.g. Plumbing & Pipe Tools"
+                    className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                  />
+                </div>
+                <div className="md:col-span-6">
+                  <label className="block text-xs font-bold text-slate-700 mb-1" htmlFor="new-category-desc">
+                    Short Description (optional)
+                  </label>
+                  <input
+                    id="new-category-desc"
+                    type="text"
+                    maxLength={300}
+                    value={newCategoryDescription}
+                    onChange={(e) => setNewCategoryDescription(e.target.value)}
+                    placeholder="e.g. Pipe wrenches, threaders, cutters, and plumbing fittings"
+                    className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                  />
+                </div>
+                <div className="md:col-span-2">
+                  <button
+                    type="submit"
+                    disabled={isCreatingCategory || !newCategoryName.trim()}
+                    className="w-full px-4 py-2 text-xs font-bold text-slate-950 bg-amber-500 hover:bg-amber-400 rounded-lg transition-colors inline-flex items-center justify-center gap-1.5 shadow-2xs cursor-pointer disabled:opacity-50"
+                  >
+                    {isCreatingCategory ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Plus className="w-3.5 h-3.5" />
+                    )}
+                    <span>{isCreatingCategory ? 'Creating...' : 'Create'}</span>
+                  </button>
+                </div>
+              </div>
+            </form>
+
+            {/* Existing Main Categories & Nested Subcategories */}
+            <div className="bg-white rounded-xl border border-slate-200/80 shadow-2xs overflow-hidden">
+              <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between bg-slate-50/70">
+                <div>
+                  <h3 className="text-xs font-black text-slate-900 uppercase tracking-wider">
+                    Main Categories &amp; Subcategories ({adminCategories.length})
+                  </h3>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    Edit any main category or subcategory, add new subcategories underneath a main category, or delete empty categories.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={fetchAdminCategories}
+                  disabled={isCategoriesLoading}
+                  className="px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white hover:bg-slate-100 border border-slate-200 rounded-lg inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isCategoriesLoading ? 'animate-spin' : ''}`} />
+                  <span>Refresh</span>
+                </button>
+              </div>
+
+              {isCategoriesLoading && adminCategories.length === 0 ? (
+                <div className="py-12 text-center text-xs text-slate-500">
+                  <Loader2 className="w-5 h-5 animate-spin text-amber-600 mx-auto mb-2" />
+                  Loading categories and subcategories from Supabase...
+                </div>
+              ) : adminCategories.length === 0 ? (
+                <div className="py-12 text-center text-xs text-slate-500">
+                  No categories found in Supabase yet. Use the form above to create your first main category.
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-200/90">
+                  {adminCategories.map((cat) => {
+                    const isEditingThisCat = editingCategoryId === cat.id;
+                    const isAddingSubHere = addingSubForCategoryId === cat.id;
+                    const subs = cat.subcategories || [];
+
+                    return (
+                      <div key={cat.id} className="p-4 sm:p-5 space-y-3 hover:bg-slate-50/40 transition-colors">
+                        {/* Main Category Row or Inline Edit Form */}
+                        {isEditingThisCat ? (
+                          <form
+                            onSubmit={(e) => handleUpdateCategory(e, cat)}
+                            className="bg-amber-50/60 border border-amber-200 rounded-xl p-3.5 space-y-3"
+                          >
+                            <div className="text-[11px] font-bold uppercase tracking-wider text-amber-900">
+                              Edit Main Category
+                            </div>
+                            <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-end">
+                              <div className="md:col-span-4">
+                                <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                                  Category Name *
+                                </label>
+                                <input
+                                  type="text"
+                                  required
+                                  minLength={2}
+                                  maxLength={80}
+                                  value={editCategoryName}
+                                  onChange={(e) => setEditCategoryName(e.target.value)}
+                                  className="w-full px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                                />
+                              </div>
+                              <div className="md:col-span-5">
+                                <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                                  Description
+                                </label>
+                                <input
+                                  type="text"
+                                  maxLength={300}
+                                  value={editCategoryDescription}
+                                  onChange={(e) => setEditCategoryDescription(e.target.value)}
+                                  className="w-full px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                                />
+                              </div>
+                              <div className="md:col-span-3 flex items-center justify-end gap-1.5">
+                                <button
+                                  type="submit"
+                                  disabled={isSavingCategory || !editCategoryName.trim()}
+                                  className="px-3 py-1.5 text-xs font-bold text-slate-950 bg-amber-500 hover:bg-amber-400 rounded-lg inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                                >
+                                  {isSavingCategory ? (
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                  ) : (
+                                    <Check className="w-3.5 h-3.5" />
+                                  )}
+                                  <span>Save</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingCategoryId(null)}
+                                  className="px-3 py-1.5 text-xs font-semibold text-slate-600 bg-white hover:bg-slate-100 border border-slate-200 rounded-lg cursor-pointer"
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            </div>
+                          </form>
+                        ) : (
+                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                            <div className="min-w-0 space-y-0.5">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="text-sm font-black text-slate-900">{cat.name}</span>
+                                <span className="font-mono text-[10px] text-slate-500 bg-slate-100 border border-slate-200 px-1.5 py-0.5 rounded">
+                                  {cat.slug}
+                                </span>
+                                <span className="text-[11px] font-bold text-slate-700 bg-slate-100 px-2 py-0.5 rounded-full">
+                                  {cat.productCount.toLocaleString()} tool{cat.productCount === 1 ? '' : 's'}
+                                </span>
+                                <span className="text-[11px] font-semibold text-amber-900 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-full">
+                                  {subs.length} subcategor{subs.length === 1 ? 'y' : 'ies'}
+                                </span>
+                              </div>
+                              {cat.description && (
+                                <p className="text-xs text-slate-500 truncate max-w-2xl">{cat.description}</p>
+                              )}
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (isAddingSubHere) {
+                                    setAddingSubForCategoryId(null);
+                                  } else {
+                                    setAddingSubForCategoryId(cat.id);
+                                    setNewSubName('');
+                                    setNewSubDescription('');
+                                    setEditingCategoryId(null);
+                                    setEditingSub(null);
+                                  }
+                                }}
+                                className="px-2.5 py-1.5 text-[11px] font-bold text-slate-800 bg-white hover:bg-slate-100 border border-slate-200 rounded-lg inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <Plus className="w-3 h-3 text-amber-600" />
+                                <span>Add Subcategory</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => startEditCategory(cat)}
+                                className="px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 bg-white hover:bg-slate-100 border border-slate-200 rounded-lg inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <Edit3 className="w-3 h-3" />
+                                <span>Edit</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setCategoryFilter(cat.name);
+                                  setAdminProductPage(1);
+                                  setActiveTab('products');
+                                }}
+                                className="px-2.5 py-1.5 text-[11px] font-semibold text-amber-900 bg-amber-50 hover:bg-amber-100 border border-amber-200 rounded-lg transition-colors cursor-pointer"
+                              >
+                                View Tools
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteCategory(cat)}
+                                disabled={deletingCategoryId === cat.id || cat.productCount > 0}
+                                title={
+                                  cat.productCount > 0
+                                    ? `Move ${cat.productCount} assigned tool${cat.productCount === 1 ? '' : 's'} out before deleting`
+                                    : `Delete "${cat.name}"`
+                                }
+                                className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 border border-transparent hover:border-rose-200 transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
+                              >
+                                {deletingCategoryId === cat.id ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                )}
+                              </button>
+                            </div>
+                          </div>
+                        )}
+
+                        {/* Inline Add Subcategory Form */}
+                        {isAddingSubHere && (
+                          <form
+                            onSubmit={(e) => handleCreateSubcategory(e, cat)}
+                            className="ml-4 sm:ml-7 bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-2.5"
+                          >
+                            <div className="text-[11px] font-bold text-slate-700 flex items-center gap-1.5">
+                              <CornerDownRight className="w-3.5 h-3.5 text-amber-600" />
+                              <span>New Subcategory under &ldquo;{cat.name}&rdquo;</span>
+                            </div>
+                            <div className="grid grid-cols-1 md:grid-cols-12 gap-2 items-end">
+                              <div className="md:col-span-4">
+                                <input
+                                  type="text"
+                                  required
+                                  minLength={2}
+                                  maxLength={80}
+                                  value={newSubName}
+                                  onChange={(e) => setNewSubName(e.target.value)}
+                                  placeholder="Subcategory name (e.g. Cordless Drills)"
+                                  className="w-full px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                                />
+                              </div>
+                              <div className="md:col-span-5">
+                                <input
+                                  type="text"
+                                  maxLength={200}
+                                  value={newSubDescription}
+                                  onChange={(e) => setNewSubDescription(e.target.value)}
+                                  placeholder="Optional description"
+                                  className="w-full px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                                />
+                              </div>
+                              <div className="md:col-span-3 flex items-center justify-end gap-1.5">
+                                <button
+                                  type="submit"
+                                  disabled={isCreatingSub || !newSubName.trim()}
+                                  className="px-3 py-1.5 text-xs font-bold text-slate-950 bg-amber-500 hover:bg-amber-400 rounded-lg inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                                >
+                                  {isCreatingSub ? (
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                  ) : (
+                                    <Plus className="w-3.5 h-3.5" />
+                                  )}
+                                  <span>Add</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setAddingSubForCategoryId(null)}
+                                  className="px-3 py-1.5 text-xs font-semibold text-slate-600 bg-white hover:bg-slate-100 border border-slate-200 rounded-lg cursor-pointer"
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            </div>
+                          </form>
+                        )}
+
+                        {/* Nested Subcategories List */}
+                        {subs.length > 0 && (
+                          <div className="ml-4 sm:ml-7 border-l-2 border-amber-200 pl-3 sm:pl-4 space-y-2">
+                            {subs.map((sub) => {
+                              const isEditingThisSub =
+                                editingSub?.parentId === cat.id && editingSub?.id === sub.id;
+
+                              if (isEditingThisSub) {
+                                return (
+                                  <form
+                                    key={sub.id}
+                                    onSubmit={handleUpdateSubcategory}
+                                    className="bg-amber-50/70 border border-amber-200 rounded-lg p-2.5 grid grid-cols-1 md:grid-cols-12 gap-2 items-center"
+                                  >
+                                    <div className="md:col-span-4">
+                                      <input
+                                        type="text"
+                                        required
+                                        minLength={2}
+                                        maxLength={80}
+                                        value={editSubName}
+                                        onChange={(e) => setEditSubName(e.target.value)}
+                                        placeholder="Subcategory name"
+                                        className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                                      />
+                                    </div>
+                                    <div className="md:col-span-5">
+                                      <input
+                                        type="text"
+                                        maxLength={200}
+                                        value={editSubDescription}
+                                        onChange={(e) => setEditSubDescription(e.target.value)}
+                                        placeholder="Optional description"
+                                        className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                                      />
+                                    </div>
+                                    <div className="md:col-span-3 flex items-center justify-end gap-1.5">
+                                      <button
+                                        type="submit"
+                                        disabled={isSavingSub || !editSubName.trim()}
+                                        className="px-2.5 py-1.5 text-[11px] font-bold text-slate-950 bg-amber-500 hover:bg-amber-400 rounded-md inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                                      >
+                                        {isSavingSub ? (
+                                          <Loader2 className="w-3 h-3 animate-spin" />
+                                        ) : (
+                                          <Check className="w-3 h-3" />
+                                        )}
+                                        <span>Save</span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => setEditingSub(null)}
+                                        className="px-2.5 py-1.5 text-[11px] font-semibold text-slate-600 bg-white border border-slate-200 rounded-md cursor-pointer"
+                                      >
+                                        Cancel
+                                      </button>
+                                    </div>
+                                  </form>
+                                );
+                              }
+
+                              return (
+                                <div
+                                  key={sub.id}
+                                  className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-slate-50/80 border border-slate-200/80 rounded-lg px-3 py-2 text-xs"
+                                >
+                                  <div className="flex items-start gap-2 min-w-0">
+                                    <CornerDownRight className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
+                                    <div className="min-w-0">
+                                      <div className="flex items-center gap-2 flex-wrap">
+                                        <span className="font-bold text-slate-800">{sub.name}</span>
+                                        <span className="text-[10px] font-semibold text-slate-600 bg-white border border-slate-200 px-1.5 py-0.5 rounded-full">
+                                          {sub.productCount.toLocaleString()} tool{sub.productCount === 1 ? '' : 's'}
+                                        </span>
+                                      </div>
+                                      {sub.description && (
+                                        <p className="text-[11px] text-slate-500 truncate max-w-xl mt-0.5">
+                                          {sub.description}
+                                        </p>
+                                      )}
+                                    </div>
+                                  </div>
+                                  <div className="flex items-center gap-1 shrink-0 self-end sm:self-center">
+                                    <button
+                                      type="button"
+                                      onClick={() => startEditSubcategory(cat.id, sub)}
+                                      className="px-2 py-1 text-[11px] font-semibold text-slate-700 bg-white hover:bg-slate-100 border border-slate-200 rounded-md inline-flex items-center gap-1 cursor-pointer"
+                                    >
+                                      <Edit3 className="w-3 h-3" />
+                                      <span>Edit</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleDeleteSubcategory(cat, sub)}
+                                      disabled={deletingSubId === sub.id}
+                                      title={`Delete subcategory "${sub.name}"`}
+                                      className="p-1.5 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 border border-transparent hover:border-rose-200 transition-colors cursor-pointer disabled:opacity-40"
+                                    >
+                                      {deletingSubId === sub.id ? (
+                                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                      ) : (
+                                        <Trash2 className="w-3.5 h-3.5" />
+                                      )}
+                                    </button>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -1240,16 +2059,22 @@ export const AdminPage: React.FC = () => {
                         />
                       </div>
                       <div>
-                        <label className="font-semibold text-slate-700 block mb-1">Category</label>
+                        <label className="font-semibold text-slate-700 block mb-1">Main Category</label>
                         <select
                           value={editingProduct.category}
-                          onChange={(e) => setEditingProduct({ ...editingProduct, category: e.target.value })}
+                          onChange={(e) => {
+                            const nextCat = e.target.value;
+                            const nextSubs = subcategoriesByCategory[nextCat] || [];
+                            const currentSub = getEffectiveSubcategory(editingProduct.category, editingProduct.subcategory);
+                            const keepSub = nextSubs.includes(currentSub) ? currentSub : '';
+                            setEditingProduct({ ...editingProduct, category: nextCat, subcategory: keepSub });
+                          }}
                           className="w-full px-3 py-2 border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
                         >
-                          {!CATEGORIES.includes(editingProduct.category as any) && editingProduct.category && (
+                          {!categories.includes(editingProduct.category) && editingProduct.category && (
                             <option value={editingProduct.category}>{editingProduct.category}</option>
                           )}
-                          {CATEGORIES.filter(c => c !== 'All Categories').map(c => (
+                          {categories.filter(c => c !== 'All Categories').map(c => (
                             <option key={c} value={c}>{c}</option>
                           ))}
                         </select>
@@ -1258,13 +2083,35 @@ export const AdminPage: React.FC = () => {
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div>
-                        <label className="font-semibold text-slate-700 block mb-1">Subcategory</label>
-                        <input
-                          type="text"
-                          value={editingProduct.subcategory || ''}
-                          onChange={(e) => setEditingProduct({ ...editingProduct, subcategory: e.target.value })}
-                          className="w-full px-3 py-2 border border-slate-200 rounded-lg text-slate-900"
-                        />
+                        <div className="flex items-center justify-between mb-1">
+                          <label className="font-semibold text-slate-700">Subcategory (Optional)</label>
+                          <button
+                            type="button"
+                            onClick={() => setActiveTab('categories')}
+                            className="text-[10px] font-semibold text-amber-700 hover:text-amber-900 cursor-pointer"
+                          >
+                            Manage Subcategories
+                          </button>
+                        </div>
+                        {(() => {
+                          const availableSubs = subcategoriesByCategory[editingProduct.category] || [];
+                          const currentSub = getEffectiveSubcategory(editingProduct.category, editingProduct.subcategory);
+                          return (
+                            <select
+                              value={currentSub}
+                              onChange={(e) => setEditingProduct({ ...editingProduct, subcategory: e.target.value })}
+                              className="w-full px-3 py-2 border border-slate-200 rounded-lg text-slate-900 bg-white focus:outline-none focus:ring-2 focus:ring-amber-500"
+                            >
+                              <option value="">Main Category Only (No Subcategory)</option>
+                              {currentSub && !availableSubs.includes(currentSub) && (
+                                <option value={currentSub}>{currentSub}</option>
+                              )}
+                              {availableSubs.map((sub) => (
+                                <option key={sub} value={sub}>{sub}</option>
+                              ))}
+                            </select>
+                          );
+                        })()}
                       </div>
                       <div>
                         <label className="font-semibold text-slate-700 block mb-1">Depot / Warehouse Location</label>
@@ -2420,17 +3267,38 @@ export const AdminPage: React.FC = () => {
                   />
                 </div>
 
-                <div>
-                  <label className="font-semibold text-slate-700 block mb-1">Category</label>
-                  <select
-                    value={newProductForm.category}
-                    onChange={(e) => setNewProductForm({ ...newProductForm, category: e.target.value })}
-                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-slate-900"
-                  >
-                    {CATEGORIES.filter(c => c !== 'All Categories').map(c => (
-                      <option key={c} value={c}>{c}</option>
-                    ))}
-                  </select>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="font-semibold text-slate-700 block mb-1">Main Category</label>
+                    <select
+                      value={newProductForm.category}
+                      onChange={(e) =>
+                        setNewProductForm({
+                          ...newProductForm,
+                          category: e.target.value,
+                          subcategory: '',
+                        })
+                      }
+                      className="w-full px-3 py-2 border border-slate-200 rounded-lg text-slate-900"
+                    >
+                      {categories.filter(c => c !== 'All Categories').map(c => (
+                        <option key={c} value={c}>{c}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="font-semibold text-slate-700 block mb-1">Subcategory (Optional)</label>
+                    <select
+                      value={newProductForm.subcategory}
+                      onChange={(e) => setNewProductForm({ ...newProductForm, subcategory: e.target.value })}
+                      className="w-full px-3 py-2 border border-slate-200 rounded-lg text-slate-900 bg-white"
+                    >
+                      <option value="">Main Category Only</option>
+                      {(subcategoriesByCategory[newProductForm.category] || []).map((sub) => (
+                        <option key={sub} value={sub}>{sub}</option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-2 gap-3">

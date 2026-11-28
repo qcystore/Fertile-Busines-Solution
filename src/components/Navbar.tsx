@@ -1,6 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { useQuote } from '../context/QuoteContext';
-import { CATEGORIES } from '../data/products';
 import { motion, AnimatePresence } from 'motion/react';
 import { ProductImage } from './ProductImage';
 import { verifyAdminAccess, searchProductsCached, getProductById, CachedSearchResult } from '../lib/supabase';
@@ -39,6 +38,7 @@ export const Navbar: React.FC = () => {
     setSearchQuery,
     selectedCategory,
     setSelectedCategory,
+    categories,
     products,
     showToast
   } = useQuote();
@@ -704,7 +704,7 @@ export const Navbar: React.FC = () => {
                   <div className="absolute top-full left-0 hidden group-hover:block w-64 bg-white shadow-xl border border-slate-200 rounded-b-xl py-2 z-50 divide-y divide-slate-100">
                     <div className="px-4 py-1.5 text-[10px] uppercase font-bold text-slate-400">Wholesale Categories</div>
                     <div className="py-1">
-                      {CATEGORIES.map((category) => (
+                      {categories.map((category) => (
                         <button 
                           key={category}
                           onClick={() => handleCategoryClick(category)} 
@@ -763,7 +763,7 @@ export const Navbar: React.FC = () => {
                   <div className="absolute top-full left-0 hidden group-hover:block w-64 bg-white shadow-xl border border-slate-200 rounded-b-xl py-2 z-50 divide-y divide-slate-100">
                     <div className="px-4 py-1.5 text-[10px] uppercase font-bold text-slate-400">Retail Tool Categories</div>
                     <div className="py-1">
-                      {CATEGORIES.map((category) => (
+                      {categories.map((category) => (
                         <button 
                           key={category}
                           onClick={() => handleCategoryClick(category)} 
@@ -1007,7 +1007,7 @@ export const Navbar: React.FC = () => {
                       transition={{ duration: 0.2 }}
                       className="overflow-hidden space-y-1 pt-1.5"
                     >
-                      {CATEGORIES.map((cat) => {
+                      {categories.map((cat) => {
                         const isActive = selectedCategory === cat;
                         const categoryProducts = cat === 'All Categories' 
                           ? products 

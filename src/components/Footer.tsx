@@ -1,10 +1,9 @@
 import React from 'react';
 import { useQuote } from '../context/QuoteContext';
-import { CATEGORIES } from '../data/products';
 import { Layers, Phone, Mail, MapPin, ShieldCheck, MessageCircle } from 'lucide-react';
 
 export const Footer: React.FC = () => {
-  const { setCurrentView, userMode, setIsCartOpen, currentUser, setSelectedCategory } = useQuote();
+  const { setCurrentView, userMode, setIsCartOpen, currentUser, setSelectedCategory, categories } = useQuote();
 
   const isWholesaleBuyer = currentUser?.role === 'contractor' || userMode === 'wholesale';
 
@@ -87,7 +86,7 @@ export const Footer: React.FC = () => {
           <div className="space-y-3">
             <h4 className="font-bold text-white uppercase tracking-wider text-xs">Equipment Categories</h4>
             <ul className="space-y-2 text-slate-400">
-              {CATEGORIES.filter(c => c !== 'All Categories').map(cat => (
+              {categories.filter(c => c !== 'All Categories').map(cat => (
                 <li key={cat}>
                   <button onClick={() => handleCategoryNav(cat)} className="hover:text-amber-400 text-left transition-colors">
                     {cat}

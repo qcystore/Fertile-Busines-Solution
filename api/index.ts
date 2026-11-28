@@ -404,27 +404,90 @@ app.get('/api/products/search', async (req, res) => {
   }
 });
 
-// Edge-cached catalog metadata (total published count + distinct brands + categories)
-// Computed from the already-cached search index — zero extra Supabase queries!
+interface SubcategoryRecord {
+  id: string;
+  name: string;
+  description: string;
+}
+
+function parseSubcategoriesFromIconField(raw: unknown): SubcategoryRecord[] {
+  if (typeof raw !== 'string' || !raw.startsWith('subs:')) return [];
+  try {
+    const parsed = JSON.parse(raw.slice(5));
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((s: any) => s && typeof s.name === 'string' && s.name.trim().length > 0)
+      .map((s: any) => ({
+        id:
+          typeof s.id === 'string' && s.id.trim()
+            ? s.id.trim()
+            : `sub-${String(s.name).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '')}`,
+        name: String(s.name).trim().slice(0, 80),
+        description: typeof s.description === 'string' ? s.description.trim().slice(0, 200) : '',
+      }));
+  } catch {
+    return [];
+  }
+}
+
+function serializeSubcategoriesToIconField(subs: SubcategoryRecord[]): string {
+  return subs.length > 0 ? `subs:${JSON.stringify(subs)}` : '';
+}
+
+// Edge-cached catalog metadata (total published count + distinct brands + categories + subcategories)
 app.get('/api/products/meta', async (_req, res) => {
   try {
     res.setHeader('Cache-Control', 'public, s-maxage=600, stale-while-revalidate=3600');
-    const index = await getSearchIndex();
+    const [index, dbCatsResult] = await Promise.all([
+      getSearchIndex(),
+      (async () => {
+        const client = getPublicSupabase();
+        if (!client) return [];
+        const { data } = await client
+          .from('categories')
+          .select('name, icon_name')
+          .order('name', { ascending: true });
+        return Array.isArray(data) ? data : [];
+      })(),
+    ]);
 
     const brandSet = new Set<string>();
-    const categorySet = new Set<string>();
+    const categoryMap = new Map<string, string>();
+    const subcategoriesByCategory: Record<string, string[]> = {};
+
+    for (const row of dbCatsResult as any[]) {
+      const name = String(row?.name || '').trim();
+      if (name && name.toLowerCase() !== 'all categories') {
+        categoryMap.set(name.toLowerCase(), name);
+        const subs = parseSubcategoriesFromIconField(row?.icon_name);
+        if (subs.length > 0) {
+          subcategoriesByCategory[name] = subs.map((s) => s.name).sort((a, b) => a.localeCompare(b));
+        }
+      }
+    }
     for (const item of index) {
       if (item.brand) brandSet.add(item.brand);
-      if (item.category) categorySet.add(item.category);
+      if (item.category && item.category.toLowerCase() !== 'all categories') {
+        if (!categoryMap.has(item.category.toLowerCase())) {
+          categoryMap.set(item.category.toLowerCase(), item.category);
+        }
+      }
     }
 
     return res.json({
       totalCount: index.length,
       brands: ['All', ...Array.from(brandSet).sort()],
-      categories: Array.from(categorySet).sort(),
+      categories: Array.from(categoryMap.values()).sort((a, b) => a.localeCompare(b)),
+      subcategoriesByCategory,
     });
   } catch (err: any) {
-    return res.status(500).json({ totalCount: 0, brands: ['All'], categories: [], error: err?.message });
+    return res.status(500).json({
+      totalCount: 0,
+      brands: ['All'],
+      categories: [],
+      subcategoriesByCategory: {},
+      error: err?.message,
+    });
   }
 });
 
@@ -1238,7 +1301,7 @@ async function resolveOrCreateCategoryId(adminClient: SupabaseClient, rawCategor
   return newCat?.id || null;
 }
 
-// Classify one or multiple products into a chosen category
+// Classify one or multiple products into a main category (and optional subcategory)
 app.post('/api/admin/products/classify', requireAdmin, async (req, res) => {
   const adminClient = getAdminSupabase();
   if (!adminClient) {
@@ -1246,7 +1309,7 @@ app.post('/api/admin/products/classify', requireAdmin, async (req, res) => {
   }
 
   try {
-    const { productIds, category } = req.body || {};
+    const { productIds, category, subcategory } = req.body || {};
     if (!Array.isArray(productIds) || productIds.length === 0) {
       return res.status(400).json({ error: 'At least one product ID is required' });
     }
@@ -1257,6 +1320,9 @@ app.post('/api/admin/products/classify', requireAdmin, async (req, res) => {
     if (!cleanCategory || cleanCategory === 'All Categories') {
       return res.status(400).json({ error: 'A valid target category is required' });
     }
+
+    // Empty string assigns directly to main category; non-empty assigns to that subcategory under the main category
+    const cleanSubcategory = typeof subcategory === 'string' ? subcategory.trim().slice(0, 80) : '';
 
     const cleanIds = productIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0);
     if (cleanIds.length === 0) {
@@ -1272,7 +1338,7 @@ app.post('/api/admin/products/classify', requireAdmin, async (req, res) => {
       .from('products')
       .update({
         category_id: categoryId,
-        subcategory: cleanCategory,
+        subcategory: cleanSubcategory,
         updated_at: new Date().toISOString(),
       })
       .in('id', cleanIds)
@@ -1286,8 +1352,494 @@ app.post('/api/admin/products/classify', requireAdmin, async (req, res) => {
       success: true,
       updatedCount: data?.length ?? 0,
       category: cleanCategory,
+      subcategory: cleanSubcategory,
       categoryId,
     });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+// List all main categories + their subcategories with live product counts (Admin only)
+app.get('/api/admin/categories', requireAdmin, async (_req, res) => {
+  const adminClient = getAdminSupabase();
+  if (!adminClient) {
+    return res.status(500).json({ error: 'Supabase service role client not configured' });
+  }
+
+  try {
+    const { data: cats, error: catErr } = await adminClient
+      .from('categories')
+      .select('id, name, slug, description, icon_name, created_at')
+      .order('name', { ascending: true });
+
+    if (catErr) throw catErr;
+
+    const categoryRows = Array.isArray(cats) ? cats : [];
+    const enriched = await Promise.all(
+      categoryRows.map(async (c: any) => {
+        const [{ count }, subs] = await Promise.all([
+          adminClient
+            .from('products')
+            .select('id', { count: 'exact', head: true })
+            .eq('category_id', c.id),
+          Promise.resolve(parseSubcategoriesFromIconField(c.icon_name)),
+        ]);
+
+        const subWithCounts = await Promise.all(
+          subs.map(async (sub) => {
+            const { count: subCount } = await adminClient
+              .from('products')
+              .select('id', { count: 'exact', head: true })
+              .eq('category_id', c.id)
+              .ilike('subcategory', sub.name);
+            return {
+              ...sub,
+              productCount: subCount ?? 0,
+            };
+          })
+        );
+
+        return {
+          id: c.id,
+          name: c.name,
+          slug: c.slug,
+          description: c.description || '',
+          created_at: c.created_at,
+          productCount: count ?? 0,
+          subcategories: subWithCounts.sort((a, b) => a.name.localeCompare(b.name)),
+        };
+      })
+    );
+
+    return res.json({ success: true, categories: enriched });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+// Create a new main product category in Supabase (Admin only)
+app.post('/api/admin/categories', requireAdmin, async (req, res) => {
+  const adminClient = getAdminSupabase();
+  if (!adminClient) {
+    return res.status(500).json({ error: 'Supabase service role client not configured' });
+  }
+
+  try {
+    const rawName = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+    const rawDescription = typeof req.body?.description === 'string' ? req.body.description.trim() : '';
+
+    if (rawName.length < 2 || rawName.length > 80) {
+      return res.status(400).json({ error: 'Category name must be between 2 and 80 characters.' });
+    }
+    if (rawName.toLowerCase() === 'all categories') {
+      return res.status(400).json({ error: '"All Categories" is a reserved label.' });
+    }
+
+    const slug = rawName
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/(^-|-$)/g, '');
+
+    if (!slug) {
+      return res.status(400).json({ error: 'Category name must include letters or numbers.' });
+    }
+
+    const { data: existingByName } = await adminClient
+      .from('categories')
+      .select('id, name')
+      .ilike('name', rawName)
+      .limit(1);
+
+    if (existingByName && existingByName.length > 0) {
+      return res.status(409).json({ error: `Category "${existingByName[0].name}" already exists.` });
+    }
+
+    const { data: existingBySlug } = await adminClient
+      .from('categories')
+      .select('id, name')
+      .eq('slug', slug)
+      .limit(1);
+
+    if (existingBySlug && existingBySlug.length > 0) {
+      return res.status(409).json({ error: `A category with a matching slug ("${existingBySlug[0].name}") already exists.` });
+    }
+
+    const safeDescription = (rawDescription || `${rawName} products`).slice(0, 300);
+
+    const { data: created, error: insertErr } = await adminClient
+      .from('categories')
+      .insert({
+        id: `cat-${slug}`,
+        name: rawName,
+        slug,
+        description: safeDescription,
+      })
+      .select('id, name, slug, description, created_at')
+      .single();
+
+    if (insertErr) throw insertErr;
+
+    invalidateSearchIndex();
+
+    return res.status(201).json({
+      success: true,
+      category: {
+        ...created,
+        productCount: 0,
+        subcategories: [],
+      },
+    });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+// Edit an existing main category's name and/or description (Admin only)
+app.put('/api/admin/categories/:id', requireAdmin, async (req, res) => {
+  const adminClient = getAdminSupabase();
+  if (!adminClient) {
+    return res.status(500).json({ error: 'Supabase service role client not configured' });
+  }
+
+  try {
+    const categoryId = String(req.params.id || '').trim();
+    if (!categoryId || categoryId.length > 120 || !/^[a-zA-Z0-9_-]+$/.test(categoryId)) {
+      return res.status(400).json({ error: 'Valid category ID is required.' });
+    }
+
+    const rawName = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+    const rawDescription = typeof req.body?.description === 'string' ? req.body.description.trim() : '';
+
+    if (rawName.length < 2 || rawName.length > 80) {
+      return res.status(400).json({ error: 'Category name must be between 2 and 80 characters.' });
+    }
+    if (rawName.toLowerCase() === 'all categories') {
+      return res.status(400).json({ error: '"All Categories" is a reserved label.' });
+    }
+
+    const slug = rawName
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/(^-|-$)/g, '');
+
+    if (!slug) {
+      return res.status(400).json({ error: 'Category name must include letters or numbers.' });
+    }
+
+    const { data: currentRow, error: fetchErr } = await adminClient
+      .from('categories')
+      .select('id, name, slug')
+      .eq('id', categoryId)
+      .single();
+
+    if (fetchErr || !currentRow) {
+      return res.status(404).json({ error: 'Category not found.' });
+    }
+
+    const { data: dupByName } = await adminClient
+      .from('categories')
+      .select('id, name')
+      .ilike('name', rawName)
+      .neq('id', categoryId)
+      .limit(1);
+
+    if (dupByName && dupByName.length > 0) {
+      return res.status(409).json({ error: `Another category named "${dupByName[0].name}" already exists.` });
+    }
+
+    const { data: dupBySlug } = await adminClient
+      .from('categories')
+      .select('id, name')
+      .eq('slug', slug)
+      .neq('id', categoryId)
+      .limit(1);
+
+    if (dupBySlug && dupBySlug.length > 0) {
+      return res.status(409).json({ error: `Another category with matching slug ("${dupBySlug[0].name}") already exists.` });
+    }
+
+    const safeDescription = (rawDescription || `${rawName} products`).slice(0, 300);
+
+    const { data: updated, error: updateErr } = await adminClient
+      .from('categories')
+      .update({
+        name: rawName,
+        slug,
+        description: safeDescription,
+      })
+      .eq('id', categoryId)
+      .select('id, name, slug, description, icon_name, created_at')
+      .single();
+
+    if (updateErr) throw updateErr;
+
+    invalidateSearchIndex();
+
+    return res.json({
+      success: true,
+      category: {
+        id: updated.id,
+        name: updated.name,
+        slug: updated.slug,
+        description: updated.description || '',
+        created_at: updated.created_at,
+      },
+    });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+// Delete an empty main category from Supabase (Admin only)
+app.delete('/api/admin/categories/:id', requireAdmin, async (req, res) => {
+  const adminClient = getAdminSupabase();
+  if (!adminClient) {
+    return res.status(500).json({ error: 'Supabase service role client not configured' });
+  }
+
+  try {
+    const categoryId = String(req.params.id || '').trim();
+    if (!categoryId || categoryId.length > 120 || !/^[a-zA-Z0-9_-]+$/.test(categoryId)) {
+      return res.status(400).json({ error: 'Valid category ID is required.' });
+    }
+
+    const { count, error: countErr } = await adminClient
+      .from('products')
+      .select('id', { count: 'exact', head: true })
+      .eq('category_id', categoryId);
+
+    if (countErr) throw countErr;
+
+    if ((count ?? 0) > 0) {
+      return res.status(400).json({
+        error: `Cannot delete this category while ${count} product${count === 1 ? '' : 's'} are still assigned to it. Reclassify those products first.`,
+      });
+    }
+
+    const { error: delErr } = await adminClient
+      .from('categories')
+      .delete()
+      .eq('id', categoryId);
+
+    if (delErr) throw delErr;
+
+    invalidateSearchIndex();
+
+    return res.json({ success: true, deletedId: categoryId });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+// Create a subcategory under a main category (Admin only)
+app.post('/api/admin/categories/:id/subcategories', requireAdmin, async (req, res) => {
+  const adminClient = getAdminSupabase();
+  if (!adminClient) {
+    return res.status(500).json({ error: 'Supabase service role client not configured' });
+  }
+
+  try {
+    const parentId = String(req.params.id || '').trim();
+    if (!parentId || parentId.length > 120 || !/^[a-zA-Z0-9_-]+$/.test(parentId)) {
+      return res.status(400).json({ error: 'Valid main category ID is required.' });
+    }
+
+    const rawName = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+    const rawDescription = typeof req.body?.description === 'string' ? req.body.description.trim().slice(0, 200) : '';
+
+    if (rawName.length < 2 || rawName.length > 80) {
+      return res.status(400).json({ error: 'Subcategory name must be between 2 and 80 characters.' });
+    }
+
+    const subSlug = rawName
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/(^-|-$)/g, '');
+
+    if (!subSlug) {
+      return res.status(400).json({ error: 'Subcategory name must include letters or numbers.' });
+    }
+
+    const { data: parentRow, error: fetchErr } = await adminClient
+      .from('categories')
+      .select('id, name, icon_name')
+      .eq('id', parentId)
+      .single();
+
+    if (fetchErr || !parentRow) {
+      return res.status(404).json({ error: 'Main category not found.' });
+    }
+
+    const currentSubs = parseSubcategoriesFromIconField(parentRow.icon_name);
+    if (currentSubs.length >= 50) {
+      return res.status(400).json({ error: 'Maximum 50 subcategories per main category.' });
+    }
+
+    if (currentSubs.some((s) => s.name.toLowerCase() === rawName.toLowerCase())) {
+      return res.status(409).json({ error: `Subcategory "${rawName}" already exists under ${parentRow.name}.` });
+    }
+
+    const newSub: SubcategoryRecord = {
+      id: `sub-${subSlug}-${Date.now().toString(36).slice(-4)}`,
+      name: rawName,
+      description: rawDescription,
+    };
+
+    const nextSubs = [...currentSubs, newSub];
+    const { error: updateErr } = await adminClient
+      .from('categories')
+      .update({ icon_name: serializeSubcategoriesToIconField(nextSubs) })
+      .eq('id', parentId);
+
+    if (updateErr) throw updateErr;
+
+    invalidateSearchIndex();
+
+    return res.status(201).json({
+      success: true,
+      subcategory: { ...newSub, productCount: 0 },
+    });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+// Edit an existing subcategory under a main category (Admin only)
+app.put('/api/admin/categories/:id/subcategories/:subId', requireAdmin, async (req, res) => {
+  const adminClient = getAdminSupabase();
+  if (!adminClient) {
+    return res.status(500).json({ error: 'Supabase service role client not configured' });
+  }
+
+  try {
+    const parentId = String(req.params.id || '').trim();
+    const subId = String(req.params.subId || '').trim();
+    if (
+      !parentId ||
+      !subId ||
+      parentId.length > 120 ||
+      subId.length > 120 ||
+      !/^[a-zA-Z0-9_-]+$/.test(parentId) ||
+      !/^[a-zA-Z0-9_-]+$/.test(subId)
+    ) {
+      return res.status(400).json({ error: 'Valid category and subcategory IDs are required.' });
+    }
+
+    const rawName = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+    const rawDescription = typeof req.body?.description === 'string' ? req.body.description.trim().slice(0, 200) : '';
+
+    if (rawName.length < 2 || rawName.length > 80) {
+      return res.status(400).json({ error: 'Subcategory name must be between 2 and 80 characters.' });
+    }
+
+    const { data: parentRow, error: fetchErr } = await adminClient
+      .from('categories')
+      .select('id, name, icon_name')
+      .eq('id', parentId)
+      .single();
+
+    if (fetchErr || !parentRow) {
+      return res.status(404).json({ error: 'Main category not found.' });
+    }
+
+    const currentSubs = parseSubcategoriesFromIconField(parentRow.icon_name);
+    const targetIdx = currentSubs.findIndex((s) => s.id === subId);
+    if (targetIdx === -1) {
+      return res.status(404).json({ error: 'Subcategory not found.' });
+    }
+
+    if (currentSubs.some((s, i) => i !== targetIdx && s.name.toLowerCase() === rawName.toLowerCase())) {
+      return res.status(409).json({ error: `Subcategory "${rawName}" already exists under ${parentRow.name}.` });
+    }
+
+    const oldName = currentSubs[targetIdx].name;
+    const updatedSub: SubcategoryRecord = {
+      id: subId,
+      name: rawName,
+      description: rawDescription,
+    };
+    const nextSubs = currentSubs.map((s, i) => (i === targetIdx ? updatedSub : s));
+
+    const { error: updateErr } = await adminClient
+      .from('categories')
+      .update({ icon_name: serializeSubcategoriesToIconField(nextSubs) })
+      .eq('id', parentId);
+
+    if (updateErr) throw updateErr;
+
+    // Keep all products assigned to the renamed subcategory in sync
+    if (oldName.toLowerCase() !== rawName.toLowerCase()) {
+      await adminClient
+        .from('products')
+        .update({ subcategory: rawName, updated_at: new Date().toISOString() })
+        .eq('category_id', parentId)
+        .ilike('subcategory', oldName);
+    }
+
+    invalidateSearchIndex();
+
+    return res.json({ success: true, subcategory: updatedSub });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+// Delete a subcategory under a main category (Admin only; products stay safely in their main category)
+app.delete('/api/admin/categories/:id/subcategories/:subId', requireAdmin, async (req, res) => {
+  const adminClient = getAdminSupabase();
+  if (!adminClient) {
+    return res.status(500).json({ error: 'Supabase service role client not configured' });
+  }
+
+  try {
+    const parentId = String(req.params.id || '').trim();
+    const subId = String(req.params.subId || '').trim();
+    if (
+      !parentId ||
+      !subId ||
+      parentId.length > 120 ||
+      subId.length > 120 ||
+      !/^[a-zA-Z0-9_-]+$/.test(parentId) ||
+      !/^[a-zA-Z0-9_-]+$/.test(subId)
+    ) {
+      return res.status(400).json({ error: 'Valid category and subcategory IDs are required.' });
+    }
+
+    const { data: parentRow, error: fetchErr } = await adminClient
+      .from('categories')
+      .select('id, name, icon_name')
+      .eq('id', parentId)
+      .single();
+
+    if (fetchErr || !parentRow) {
+      return res.status(404).json({ error: 'Main category not found.' });
+    }
+
+    const currentSubs = parseSubcategoriesFromIconField(parentRow.icon_name);
+    const targetSub = currentSubs.find((s) => s.id === subId);
+    if (!targetSub) {
+      return res.status(404).json({ error: 'Subcategory not found.' });
+    }
+
+    const nextSubs = currentSubs.filter((s) => s.id !== subId);
+    const { error: updateErr } = await adminClient
+      .from('categories')
+      .update({ icon_name: serializeSubcategoriesToIconField(nextSubs) })
+      .eq('id', parentId);
+
+    if (updateErr) throw updateErr;
+
+    // Clear the deleted subcategory label on assigned products (they remain in the main category)
+    await adminClient
+      .from('products')
+      .update({ subcategory: '', updated_at: new Date().toISOString() })
+      .eq('category_id', parentId)
+      .ilike('subcategory', targetSub.name);
+
+    invalidateSearchIndex();
+
+    return res.json({ success: true, deletedSubId: subId });
   } catch (err: any) {
     return res.status(500).json({ error: err.message });
   }

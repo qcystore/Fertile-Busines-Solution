@@ -1,5 +1,4 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
-import { CATEGORIES } from '../data/products';
 import { Product } from '../types';
 import { ProductCard } from './ProductCard';
 import { Pagination } from './Pagination';
@@ -33,7 +32,8 @@ export const ProductCatalog: React.FC = () => {
     searchQuery, 
     setSearchQuery, 
     selectedCategory, 
-    setSelectedCategory 
+    setSelectedCategory,
+    categories,
   } = useQuote();
 
   const [selectedBrand, setSelectedBrand] = useState<string>('All');
@@ -252,7 +252,7 @@ export const ProductCatalog: React.FC = () => {
 
         {/* DESKTOP-ONLY Category Pills Strip (Hidden on mobile) */}
         <div className="hidden lg:flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none text-xs">
-          {CATEGORIES.map((cat, idx) => {
+          {categories.map((cat, idx) => {
             const isSelected = selectedCategory === cat;
             return (
               <button
@@ -295,7 +295,7 @@ export const ProductCatalog: React.FC = () => {
           <div className="space-y-1.5">
             <label className="block text-xs font-bold text-slate-700">Tool Categories</label>
             <div className="space-y-0.5">
-              {CATEGORIES.map((cat, idx) => (
+              {categories.map((cat, idx) => (
                 <button
                   key={idx}
                   onClick={() => setSelectedCategory(cat)}

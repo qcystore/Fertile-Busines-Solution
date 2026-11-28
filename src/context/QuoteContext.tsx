@@ -8,7 +8,9 @@ import {
   submitWholesaleApplicationToSupabase,
   getPaginatedProducts,
   getProductById,
+  getCatalogCategoryTree,
 } from '../lib/supabase';
+import { CATEGORIES as DEFAULT_CATEGORIES } from '../data/products';
 
 interface QuoteContextType {
   products: Product[];
@@ -68,9 +70,12 @@ interface QuoteContextType {
   searchQuery: string;
   setSearchQuery: (query: string) => void;
 
-  // Global Category Filter
+  // Global Category Filter & Live Category List
   selectedCategory: string;
   setSelectedCategory: (cat: string) => void;
+  categories: string[];
+  subcategoriesByCategory: Record<string, string[]>;
+  refreshCategories: (bypassCache?: boolean) => Promise<void>;
 }
 
 const QuoteContext = createContext<QuoteContextType | undefined>(undefined);
@@ -168,9 +173,26 @@ export const QuoteProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
   }, []);
 
+  // Live Catalog Categories & Subcategories State (default + custom admin-created categories from Supabase)
+  const [categories, setCategories] = useState<string[]>([...DEFAULT_CATEGORIES]);
+  const [subcategoriesByCategory, setSubcategoriesByCategory] = useState<Record<string, string[]>>({});
+
+  const refreshCategories = useCallback(async (bypassCache = false) => {
+    try {
+      const tree = await getCatalogCategoryTree(bypassCache);
+      if (tree.categories.length > 0) {
+        setCategories(tree.categories);
+      }
+      setSubcategoriesByCategory(tree.subcategoriesByCategory || {});
+    } catch (e) {
+      console.warn('Failed to load categories from database:', e);
+    }
+  }, []);
+
   useEffect(() => {
     refreshProducts();
-  }, [refreshProducts]);
+    refreshCategories();
+  }, [refreshProducts, refreshCategories]);
 
   // RFQ Items - Clean state with zero demo items allowed
   const [quoteItems, setQuoteItems] = useState<QuoteItem[]>(() => {
@@ -564,6 +586,9 @@ export const QuoteProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setSearchQuery,
         selectedCategory,
         setSelectedCategory,
+        categories,
+        subcategoriesByCategory,
+        refreshCategories,
       }}
     >
       {children}

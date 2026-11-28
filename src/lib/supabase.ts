@@ -1,5 +1,6 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import { Product, QuoteRequest, WholesaleApplication } from '../types';
+import { CATEGORIES as DEFAULT_CATEGORIES } from '../data/products';
 
 // Environment variables
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL || '';
@@ -31,12 +32,65 @@ const CLIENT_META_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
 const clientCatalogCache = new Map<string, { timestamp: number; result: PaginatedResult<Product> }>();
 const inFlightCatalogRequests = new Map<string, Promise<PaginatedResult<Product> | null>>();
 const clientProductByIdCache = new Map<string, { timestamp: number; product: Product }>();
-let clientMetaCache: { timestamp: number; totalCount: number; brands: string[] } | null = null;
-let clientMetaPromise: Promise<{ totalCount: number; brands: string[] } | null> | null = null;
+let clientMetaCache: {
+  timestamp: number;
+  totalCount: number;
+  brands: string[];
+  categories: string[];
+  subcategoriesByCategory: Record<string, string[]>;
+} | null = null;
+let clientMetaPromise: Promise<{
+  totalCount: number;
+  brands: string[];
+  categories: string[];
+  subcategoriesByCategory: Record<string, string[]>;
+} | null> | null = null;
 
-async function fetchCatalogMetaCached(): Promise<{ totalCount: number; brands: string[] } | null> {
+function parseClientSubcategories(raw: unknown): string[] {
+  if (typeof raw !== 'string' || !raw.startsWith('subs:')) return [];
+  try {
+    const parsed = JSON.parse(raw.slice(5));
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .map((s: any) => (s && typeof s.name === 'string' ? s.name.trim() : ''))
+      .filter(Boolean)
+      .sort((a: string, b: string) => a.localeCompare(b));
+  } catch {
+    return [];
+  }
+}
+
+function mergeCategoryNames(extraNames: string[]): string[] {
+  const byLower = new Map<string, string>();
+  for (const cat of DEFAULT_CATEGORIES) {
+    if (cat !== 'All Categories') {
+      byLower.set(cat.toLowerCase(), cat);
+    }
+  }
+  for (const raw of extraNames) {
+    const clean = String(raw || '').trim();
+    if (clean && clean.toLowerCase() !== 'all categories') {
+      if (!byLower.has(clean.toLowerCase())) {
+        byLower.set(clean.toLowerCase(), clean);
+      }
+    }
+  }
+  return ['All Categories', ...Array.from(byLower.values()).sort((a, b) => a.localeCompare(b))];
+}
+
+async function fetchCatalogMetaCached(): Promise<{
+  totalCount: number;
+  brands: string[];
+  categories: string[];
+  subcategoriesByCategory: Record<string, string[]>;
+} | null> {
   if (clientMetaCache && Date.now() - clientMetaCache.timestamp < CLIENT_META_CACHE_TTL_MS) {
-    return { totalCount: clientMetaCache.totalCount, brands: clientMetaCache.brands };
+    return {
+      totalCount: clientMetaCache.totalCount,
+      brands: clientMetaCache.brands,
+      categories: clientMetaCache.categories,
+      subcategoriesByCategory: clientMetaCache.subcategoriesByCategory,
+    };
   }
   if (clientMetaPromise) return clientMetaPromise;
 
@@ -47,12 +101,24 @@ async function fetchCatalogMetaCached(): Promise<{ totalCount: number; brands: s
       if (res.ok && contentType.includes('application/json')) {
         const data = await res.json();
         if (typeof data.totalCount === 'number' && Array.isArray(data.brands)) {
+          const mergedCategories = mergeCategoryNames(Array.isArray(data.categories) ? data.categories : []);
+          const subMap: Record<string, string[]> =
+            data.subcategoriesByCategory && typeof data.subcategoriesByCategory === 'object'
+              ? data.subcategoriesByCategory
+              : {};
           clientMetaCache = {
             timestamp: Date.now(),
             totalCount: data.totalCount,
             brands: data.brands.length > 0 ? data.brands : ['All'],
+            categories: mergedCategories,
+            subcategoriesByCategory: subMap,
           };
-          return { totalCount: clientMetaCache.totalCount, brands: clientMetaCache.brands };
+          return {
+            totalCount: clientMetaCache.totalCount,
+            brands: clientMetaCache.brands,
+            categories: clientMetaCache.categories,
+            subcategoriesByCategory: clientMetaCache.subcategoriesByCategory,
+          };
         }
       }
     } catch {
@@ -518,6 +584,58 @@ export async function getDistinctBrands(): Promise<string[]> {
     }
   }
   return ['All', 'TOTAL', 'Ingco', 'Bosch', 'DeWalt'];
+}
+
+/**
+ * Fetch all catalog categories and their subcategories map (merged default + Supabase categories table).
+ */
+export async function getCatalogCategoryTree(
+  bypassCache = false
+): Promise<{ categories: string[]; subcategoriesByCategory: Record<string, string[]> }> {
+  if (bypassCache) {
+    clientMetaCache = null;
+  } else {
+    const meta = await fetchCatalogMetaCached();
+    if (meta && meta.categories.length > 1) {
+      return {
+        categories: meta.categories,
+        subcategoriesByCategory: meta.subcategoriesByCategory || {},
+      };
+    }
+  }
+
+  if (isSupabaseConfigured && supabase) {
+    try {
+      const { data, error } = await supabase
+        .from('categories')
+        .select('name, icon_name')
+        .order('name', { ascending: true });
+
+      if (!error && data) {
+        const subMap: Record<string, string[]> = {};
+        for (const r of data as any[]) {
+          const name = String(r?.name || '').trim();
+          const subs = parseClientSubcategories(r?.icon_name);
+          if (name && subs.length > 0) {
+            subMap[name] = subs;
+          }
+        }
+        return {
+          categories: mergeCategoryNames(data.map((r: any) => String(r.name || ''))),
+          subcategoriesByCategory: subMap,
+        };
+      }
+    } catch (e) {
+      console.warn('Failed to fetch catalog categories:', e);
+    }
+  }
+
+  return { categories: [...DEFAULT_CATEGORIES], subcategoriesByCategory: {} };
+}
+
+export async function getCatalogCategories(bypassCache = false): Promise<string[]> {
+  const tree = await getCatalogCategoryTree(bypassCache);
+  return tree.categories;
 }
 
 /**

@@ -1,5 +1,4 @@
 import React, { useState, useMemo } from 'react';
-import { CATEGORIES } from '../data/products';
 import { useQuote } from '../context/QuoteContext';
 import { Product } from '../types';
 import { 
@@ -22,7 +21,7 @@ import {
 } from 'lucide-react';
 
 export const BulkOrderPortal: React.FC = () => {
-  const { wholesaleCompany, addToQuote, showToast, setCurrentView, setIsCartOpen, openProductDetail, products } = useQuote();
+  const { wholesaleCompany, addToQuote, showToast, setCurrentView, setIsCartOpen, openProductDetail, products, categories } = useQuote();
 
   const [quantities, setQuantities] = useState<Record<string, number>>({});
   const [searchFilter, setSearchFilter] = useState('');
@@ -218,7 +217,7 @@ export const BulkOrderPortal: React.FC = () => {
           >
             All Tools
           </button>
-          {CATEGORIES.map((cat, idx) => (
+          {categories.filter((c) => c !== 'All Categories').map((cat, idx) => (
             <button
               key={idx}
               onClick={() => setSelectedCategoryTab(cat)}
