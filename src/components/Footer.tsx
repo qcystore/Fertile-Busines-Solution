@@ -1,7 +1,7 @@
 import React from 'react';
 import { useQuote } from '../context/QuoteContext';
 import { CATEGORIES } from '../data/products';
-import { Layers, Phone, Mail, MapPin, ShieldCheck } from 'lucide-react';
+import { Layers, Phone, Mail, MapPin, ShieldCheck, MessageCircle } from 'lucide-react';
 
 export const Footer: React.FC = () => {
   const { setCurrentView, userMode, setIsCartOpen, currentUser, setSelectedCategory } = useQuote();
@@ -28,18 +28,13 @@ export const Footer: React.FC = () => {
                 <Layers className="w-5 h-5" />
               </div>
               <div className="text-base font-extrabold text-white tracking-tight uppercase font-sans">
-                Fertile Business Solutions
+                Fertile Business Solutions Ltd
               </div>
             </div>
 
             <p className="text-slate-400 leading-relaxed max-w-sm">
               Premier industrial equipment, power tools, and hardware supplier serving civil construction contractors, heavy industry, mining operators, and commercial distributors.
             </p>
-
-            <div className="text-[11px] text-slate-500 space-y-1">
-              <div>RGD Reg: CS-091823910 &bull; TIN: P002910291X</div>
-              <div>ISO 9001:2015 Certified Commercial Equipment Supplier</div>
-            </div>
           </div>
 
           {/* Quick Links */}
@@ -105,18 +100,36 @@ export const Footer: React.FC = () => {
           {/* Depot Coordinates */}
           <div className="space-y-3">
             <h4 className="font-bold text-white uppercase tracking-wider text-xs">Central Depot</h4>
-            <div className="space-y-2 text-slate-400 leading-relaxed">
+            <div className="space-y-2.5 text-slate-400 leading-relaxed">
               <div className="flex items-start space-x-2">
                 <MapPin className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
-                <span>Yard 4B, Heavy Industrial Area, North Ring Road, Accra</span>
+                <div className="space-y-1">
+                  <div>1. Yard 4B, Heavy Industrial Area, North Ring Road, Accra</div>
+                  <div>2. Timber Market, Accra</div>
+                </div>
               </div>
               <div className="flex items-center space-x-2">
                 <Phone className="w-4 h-4 text-amber-500 shrink-0" />
-                <span>+233 (0) 30 290 8820</span>
+                <a href="tel:0543396687" className="hover:text-amber-400 transition-colors">
+                  0543396687
+                </a>
+              </div>
+              <div className="flex items-center space-x-2">
+                <MessageCircle className="w-4 h-4 text-emerald-500 shrink-0" />
+                <a
+                  href="https://wa.me/233543396687"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-emerald-400 hover:text-emerald-300 font-medium transition-colors underline underline-offset-2"
+                >
+                  Chat on WhatsApp
+                </a>
               </div>
               <div className="flex items-center space-x-2">
                 <Mail className="w-4 h-4 text-amber-500 shrink-0" />
-                <span>sales@fertilebusiness.com</span>
+                <a href="mailto:info@fertilebusiness.com" className="hover:text-amber-400 transition-colors">
+                  info@fertilebusiness.com
+                </a>
               </div>
             </div>
           </div>

@@ -11,7 +11,8 @@ import {
   CheckCircle2, 
   Building2,
   ArrowRight,
-  Loader2
+  Loader2,
+  MessageCircle
 } from 'lucide-react';
 
 export const DepotContactModal: React.FC = () => {
@@ -69,32 +70,43 @@ export const DepotContactModal: React.FC = () => {
               <div className="flex items-start space-x-3.5 pb-4 border-b border-slate-200">
                 <MapPin className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
                 <div>
-                  <strong className="block text-slate-900 font-bold">Physical Yard Address:</strong>
-                  <span className="text-slate-600 leading-relaxed block mt-0.5">
-                    Yard 4B, Heavy Industrial Area, North Ring Road Commercial Corridor, Accra, Ghana
-                  </span>
+                  <strong className="block text-slate-900 font-bold">Physical Yard Locations:</strong>
+                  <div className="text-slate-600 leading-relaxed mt-0.5 space-y-1">
+                    <div>1. Yard 4B, Heavy Industrial Area, North Ring Road, Accra</div>
+                    <div>2. Timber Market, Accra</div>
+                  </div>
                 </div>
               </div>
 
               <div className="flex items-start space-x-3.5 pb-4 border-b border-slate-200">
                 <Phone className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
-                <div>
-                  <strong className="block text-slate-900 font-bold">Commercial Hotlines:</strong>
-                  <span className="text-slate-600 leading-relaxed block mt-0.5">
-                    Sales Desk: +233 (0) 30 290 8820<br />
-                    Technical Engineer: +233 (0) 24 498 1120
-                  </span>
+                <div className="space-y-1.5">
+                  <strong className="block text-slate-900 font-bold">Telephone / WhatsApp:</strong>
+                  <a href="tel:0543396687" className="text-slate-600 hover:text-amber-600 leading-relaxed block transition-colors">
+                    0543396687
+                  </a>
+                  <a
+                    href="https://wa.me/233543396687"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 text-emerald-700 hover:text-emerald-600 font-semibold text-xs underline underline-offset-2 transition-colors"
+                  >
+                    <MessageCircle className="w-3.5 h-3.5" />
+                    <span>Chat on WhatsApp</span>
+                  </a>
                 </div>
               </div>
 
               <div className="flex items-start space-x-3.5 pb-4 border-b border-slate-200">
                 <Mail className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
                 <div>
-                  <strong className="block text-slate-900 font-bold">Official RFQ Desks:</strong>
-                  <span className="text-slate-600 leading-relaxed block mt-0.5 text-xs">
-                    sales@fertilebusiness.com<br />
-                    rfq@fertilebusiness.com
-                  </span>
+                  <strong className="block text-slate-900 font-bold">Official Email:</strong>
+                  <a
+                    href="mailto:info@fertilebusiness.com"
+                    className="text-slate-600 hover:text-amber-600 leading-relaxed block mt-0.5 text-xs transition-colors"
+                  >
+                    info@fertilebusiness.com
+                  </a>
                 </div>
               </div>
 
@@ -116,7 +128,6 @@ export const DepotContactModal: React.FC = () => {
                 <ShieldCheck className="w-4 h-4 text-emerald-700" />
                 <span>Heavy Offload Forklifts & Loading Bays On-Site</span>
               </span>
-              <span className="text-[11px] font-semibold">ISO 9001:2015</span>
             </div>
           </div>
 
