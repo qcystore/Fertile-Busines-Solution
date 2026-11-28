@@ -1,6 +1,6 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import { Product, QuoteRequest, WholesaleApplication } from '../types';
-import { CATEGORIES as DEFAULT_CATEGORIES } from '../data/products';
+import { parseProductSubcategoryField } from './categoryTags';
 
 // Environment variables
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL || '';
@@ -60,14 +60,9 @@ function parseClientSubcategories(raw: unknown): string[] {
   }
 }
 
-function mergeCategoryNames(extraNames: string[]): string[] {
+function normalizeCategoryNames(liveNames: string[]): string[] {
   const byLower = new Map<string, string>();
-  for (const cat of DEFAULT_CATEGORIES) {
-    if (cat !== 'All Categories') {
-      byLower.set(cat.toLowerCase(), cat);
-    }
-  }
-  for (const raw of extraNames) {
+  for (const raw of liveNames) {
     const clean = String(raw || '').trim();
     if (clean && clean.toLowerCase() !== 'all categories') {
       if (!byLower.has(clean.toLowerCase())) {
@@ -101,7 +96,7 @@ async function fetchCatalogMetaCached(): Promise<{
       if (res.ok && contentType.includes('application/json')) {
         const data = await res.json();
         if (typeof data.totalCount === 'number' && Array.isArray(data.brands)) {
-          const mergedCategories = mergeCategoryNames(Array.isArray(data.categories) ? data.categories : []);
+          const liveCategories = normalizeCategoryNames(Array.isArray(data.categories) ? data.categories : []);
           const subMap: Record<string, string[]> =
             data.subcategoriesByCategory && typeof data.subcategoriesByCategory === 'object'
               ? data.subcategoriesByCategory
@@ -110,7 +105,7 @@ async function fetchCatalogMetaCached(): Promise<{
             timestamp: Date.now(),
             totalCount: data.totalCount,
             brands: data.brands.length > 0 ? data.brands : ['All'],
-            categories: mergedCategories,
+            categories: liveCategories,
             subcategoriesByCategory: subMap,
           };
           return {
@@ -143,15 +138,17 @@ export async function getPaginatedProducts(options?: {
   search?: string;
   page?: number;
   limit?: number;
-  sortBy?: 'featured' | 'price-asc' | 'price-desc' | 'power' | 'brand-asc' | 'brand-desc';
+  sortBy?: 'featured' | 'price-asc' | 'price-desc' | 'power' | 'brand-asc' | 'brand-desc' | 'no-image-first' | 'has-image-first';
+  imageFilter?: 'all' | 'no-image' | 'has-image';
   includeUnpublished?: boolean;
 }): Promise<PaginatedResult<Product>> {
   const page = Math.max(1, options?.page ?? 1);
   const limit = Math.max(1, options?.limit ?? 24);
   const offset = (page - 1) * limit;
+  const hasImageFilter = Boolean(options?.imageFilter && options.imageFilter !== 'all');
 
   // Public storefront fast path: client cache + Vercel Edge CDN
-  if (!options?.includeUnpublished) {
+  if (!options?.includeUnpublished && !hasImageFilter) {
     const cacheKey = JSON.stringify({
       category: options?.category || 'All Categories',
       brand: options?.brand || 'All',
@@ -222,7 +219,21 @@ export async function getPaginatedProducts(options?: {
   if (isSupabaseConfigured && supabase) {
     try {
       const hasCategoryFilter = Boolean(options?.category && options.category !== 'All Categories');
-      const categoryJoin = hasCategoryFilter ? 'categories!inner' : 'categories';
+      let matchedCategoryId: string | null = null;
+
+      if (hasCategoryFilter && options?.category) {
+        const { data: catRows } = await supabase
+          .from('categories')
+          .select('id')
+          .ilike('name', options.category.trim())
+          .limit(1);
+
+        const candidateId = typeof catRows?.[0]?.id === 'string' ? catRows[0].id.trim() : '';
+        if (!candidateId || !/^[a-zA-Z0-9_-]+$/.test(candidateId)) {
+          return { data: [], total: 0, page, limit, totalPages: 1 };
+        }
+        matchedCategoryId = candidateId;
+      }
 
       let query = supabase
         .from('products')
@@ -250,7 +261,7 @@ export async function getPaginatedProducts(options?: {
           lead_time_days,
           weight_kg,
           is_popular,
-          ${categoryJoin} (
+          categories (
             name,
             slug
           )
@@ -260,19 +271,34 @@ export async function getPaginatedProducts(options?: {
         query = query.eq('is_published', true);
       }
 
-      if (hasCategoryFilter && options?.category) {
-        query = query.ilike('categories.name', options.category.trim());
-      }
-
       if (options?.brand && options.brand !== 'All') {
         query = query.eq('brand', options.brand);
+      }
+
+      // Combine all PostgREST OR groups into a single top-level .or() call using and(or(...),or(...))
+      const orGroups: string[] = [];
+
+      if (matchedCategoryId) {
+        orGroups.push(`category_id.eq.${matchedCategoryId},subcategory.ilike.%~cat~${matchedCategoryId}~%`);
       }
 
       if (options?.search && options.search.trim()) {
         const s = options.search.trim().replace(/[,()]/g, ' ').trim();
         if (s) {
-          query = query.or(`name.ilike.%${s}%,sku.ilike.%${s}%,brand.ilike.%${s}%`);
+          orGroups.push(`name.ilike.%${s}%,sku.ilike.%${s}%,brand.ilike.%${s}%`);
         }
+      }
+
+      if (options?.imageFilter === 'no-image') {
+        orGroups.push('image_url.is.null,image_url.eq.""');
+      } else if (options?.imageFilter === 'has-image') {
+        query = query.not('image_url', 'is', null).neq('image_url', '');
+      }
+
+      if (orGroups.length === 1) {
+        query = query.or(orGroups[0]);
+      } else if (orGroups.length > 1) {
+        query = query.or(`and(${orGroups.map((g) => `or(${g})`).join(',')})`);
       }
 
       // Server-side ordering
@@ -286,6 +312,14 @@ export async function getPaginatedProducts(options?: {
         query = query.order('brand', { ascending: true }).order('name', { ascending: true });
       } else if (options?.sortBy === 'brand-desc') {
         query = query.order('brand', { ascending: false }).order('name', { ascending: true });
+      } else if (options?.sortBy === 'no-image-first') {
+        query = query
+          .order('image_url', { ascending: true, nullsFirst: true })
+          .order('sl_no', { ascending: true, nullsFirst: false });
+      } else if (options?.sortBy === 'has-image-first') {
+        query = query
+          .order('image_url', { ascending: false, nullsFirst: false })
+          .order('sl_no', { ascending: true, nullsFirst: false });
       } else {
         query = query.order('sl_no', { ascending: true, nullsFirst: false });
       }
@@ -296,15 +330,19 @@ export async function getPaginatedProducts(options?: {
       const { data, error, count } = await query;
 
       if (!error && data) {
-        const mappedProducts: Product[] = data.map((row: any) => ({
-          id: row.id,
-          sku: row.sku,
-          name: row.name,
-          brand: row.brand,
-          category: row.categories?.name || 'Industrial Tools',
-          subcategory: row.subcategory || '',
-          retailPrice: Number(row.retail_price),
-          wholesalePrice: Number(row.wholesale_price),
+        const mappedProducts: Product[] = data.map((row: any) => {
+          const primaryCategory = row.categories?.name || 'Industrial Tools';
+          const parsedCats = parseProductSubcategoryField(row.subcategory, primaryCategory);
+          return {
+            id: row.id,
+            sku: row.sku,
+            name: row.name,
+            brand: row.brand,
+            category: primaryCategory,
+            subcategory: parsedCats.subcategory,
+            additionalCategories: parsedCats.additionalCategories,
+            retailPrice: Number(row.retail_price),
+            wholesalePrice: Number(row.wholesale_price),
           wholesaleTiers: [
             { minQty: row.wholesale_moq ?? 1, pricePerUnit: Number(row.wholesale_price), discountPct: 15 },
             { minQty: (row.wholesale_moq ?? 1) * 3, pricePerUnit: Number(row.wholesale_price) * 0.9, discountPct: 22 },
@@ -323,8 +361,9 @@ export async function getPaginatedProducts(options?: {
           warranty: row.warranty || '1-Year Commercial Warranty',
           leadTimeDays: row.lead_time_days ?? 1,
           weightKg: row.weight_kg !== null && row.weight_kg !== undefined ? Number(row.weight_kg) : 0,
-          isPopular: Boolean(row.is_popular),
-        }));
+            isPopular: Boolean(row.is_popular),
+          };
+        });
 
         const total = count ?? mappedProducts.length;
         const totalPages = Math.max(1, Math.ceil(total / limit));
@@ -496,13 +535,16 @@ export async function getProductById(id: string): Promise<Product | null> {
 
     if (error || !row) return null;
     const r: any = row;
+    const primaryCategory = r.categories?.name || 'Industrial Tools';
+    const parsedCats = parseProductSubcategoryField(r.subcategory, primaryCategory);
     return {
       id: r.id,
       sku: r.sku,
       name: r.name,
       brand: r.brand,
-      category: r.categories?.name || 'Industrial Tools',
-      subcategory: r.subcategory || '',
+      category: primaryCategory,
+      subcategory: parsedCats.subcategory,
+      additionalCategories: parsedCats.additionalCategories,
       retailPrice: Number(r.retail_price),
       wholesalePrice: Number(r.wholesale_price),
       wholesaleTiers: [
@@ -583,11 +625,11 @@ export async function getDistinctBrands(): Promise<string[]> {
       console.warn('Failed to fetch distinct brands:', e);
     }
   }
-  return ['All', 'TOTAL', 'Ingco', 'Bosch', 'DeWalt'];
+  return ['All'];
 }
 
 /**
- * Fetch all catalog categories and their subcategories map (merged default + Supabase categories table).
+ * Fetch all live catalog categories and their subcategories map strictly from Supabase.
  */
 export async function getCatalogCategoryTree(
   bypassCache = false
@@ -596,7 +638,7 @@ export async function getCatalogCategoryTree(
     clientMetaCache = null;
   } else {
     const meta = await fetchCatalogMetaCached();
-    if (meta && meta.categories.length > 1) {
+    if (meta) {
       return {
         categories: meta.categories,
         subcategoriesByCategory: meta.subcategoriesByCategory || {},
@@ -621,7 +663,7 @@ export async function getCatalogCategoryTree(
           }
         }
         return {
-          categories: mergeCategoryNames(data.map((r: any) => String(r.name || ''))),
+          categories: normalizeCategoryNames(data.map((r: any) => String(r.name || ''))),
           subcategoriesByCategory: subMap,
         };
       }
@@ -630,7 +672,7 @@ export async function getCatalogCategoryTree(
     }
   }
 
-  return { categories: [...DEFAULT_CATEGORIES], subcategoriesByCategory: {} };
+  return { categories: ['All Categories'], subcategoriesByCategory: {} };
 }
 
 export async function getCatalogCategories(bypassCache = false): Promise<string[]> {
@@ -654,7 +696,21 @@ export async function getProducts(options?: {
   if (isSupabaseConfigured && supabase) {
     try {
       const hasCategoryFilter = Boolean(options?.category && options.category !== 'All Categories');
-      const categoryJoin = hasCategoryFilter ? 'categories!inner' : 'categories';
+      let matchedCategoryId: string | null = null;
+
+      if (hasCategoryFilter && options?.category) {
+        const { data: catRows } = await supabase
+          .from('categories')
+          .select('id')
+          .ilike('name', options.category.trim())
+          .limit(1);
+
+        const candidateId = typeof catRows?.[0]?.id === 'string' ? catRows[0].id.trim() : '';
+        if (!candidateId || !/^[a-zA-Z0-9_-]+$/.test(candidateId)) {
+          return [];
+        }
+        matchedCategoryId = candidateId;
+      }
 
       let query = supabase
         .from('products')
@@ -682,7 +738,7 @@ export async function getProducts(options?: {
           lead_time_days,
           weight_kg,
           is_popular,
-          ${categoryJoin} (
+          categories (
             name,
             slug
           )
@@ -691,47 +747,55 @@ export async function getProducts(options?: {
         .order('sl_no', { ascending: true })
         .range(offset, offset + limit - 1);
 
-      if (hasCategoryFilter && options?.category) {
-        query = query.ilike('categories.name', options.category.trim());
+      if (matchedCategoryId) {
+        query = query.or(`category_id.eq.${matchedCategoryId},subcategory.ilike.%~cat~${matchedCategoryId}~%`);
       }
 
       if (options?.search) {
-        query = query.or(`name.ilike.%${options.search}%,sku.ilike.%${options.search}%,brand.ilike.%${options.search}%`);
+        const safeSearch = options.search.trim().replace(/[,()]/g, ' ').trim();
+        if (safeSearch) {
+          query = query.or(`name.ilike.%${safeSearch}%,sku.ilike.%${safeSearch}%,brand.ilike.%${safeSearch}%`);
+        }
       }
 
       const { data, error } = await query;
 
       if (!error && data && data.length > 0) {
         // Map database columns to Product interface
-        return data.map((row: any) => ({
-          id: row.id,
-          sku: row.sku,
-          name: row.name,
-          brand: row.brand,
-          category: row.categories?.name || 'Industrial Tools',
-          subcategory: row.subcategory || '',
-          retailPrice: Number(row.retail_price),
-          wholesalePrice: Number(row.wholesale_price),
-          wholesaleTiers: [
-            { minQty: row.wholesale_moq ?? 1, pricePerUnit: Number(row.wholesale_price), discountPct: 15 },
-            { minQty: (row.wholesale_moq ?? 1) * 3, pricePerUnit: Number(row.wholesale_price) * 0.9, discountPct: 22 },
-          ],
-          wholesaleMoq: row.wholesale_moq ?? 1,
-          inventoryCount: row.inventory_count ?? 0,
-          stockStatus: row.stock_status || 'in-stock',
-          depotLocation: row.depot_location || 'Central Depot',
-          image: row.image_url || '',
-          galleryImages: Array.isArray(row.gallery_images) ? row.gallery_images : (row.image_url ? [row.image_url] : []),
-          shortDescription: row.short_description || '',
-          fullDescription: row.full_description || '',
-          keyFeatures: Array.isArray(row.key_features) ? row.key_features : [],
-          specs: Array.isArray(row.specs) ? row.specs : [],
-          certifications: Array.isArray(row.certifications) ? row.certifications : ['CE', 'ISO 9001'],
-          warranty: row.warranty || '1-Year Commercial Warranty',
-          leadTimeDays: row.lead_time_days ?? 1,
-          weightKg: row.weight_kg !== null && row.weight_kg !== undefined ? Number(row.weight_kg) : 0,
-          isPopular: Boolean(row.is_popular),
-        }));
+        return data.map((row: any) => {
+          const primaryCategory = row.categories?.name || 'Industrial Tools';
+          const parsedCats = parseProductSubcategoryField(row.subcategory, primaryCategory);
+          return {
+            id: row.id,
+            sku: row.sku,
+            name: row.name,
+            brand: row.brand,
+            category: primaryCategory,
+            subcategory: parsedCats.subcategory,
+            additionalCategories: parsedCats.additionalCategories,
+            retailPrice: Number(row.retail_price),
+            wholesalePrice: Number(row.wholesale_price),
+            wholesaleTiers: [
+              { minQty: row.wholesale_moq ?? 1, pricePerUnit: Number(row.wholesale_price), discountPct: 15 },
+              { minQty: (row.wholesale_moq ?? 1) * 3, pricePerUnit: Number(row.wholesale_price) * 0.9, discountPct: 22 },
+            ],
+            wholesaleMoq: row.wholesale_moq ?? 1,
+            inventoryCount: row.inventory_count ?? 0,
+            stockStatus: row.stock_status || 'in-stock',
+            depotLocation: row.depot_location || 'Central Depot',
+            image: row.image_url || '',
+            galleryImages: Array.isArray(row.gallery_images) ? row.gallery_images : (row.image_url ? [row.image_url] : []),
+            shortDescription: row.short_description || '',
+            fullDescription: row.full_description || '',
+            keyFeatures: Array.isArray(row.key_features) ? row.key_features : [],
+            specs: Array.isArray(row.specs) ? row.specs : [],
+            certifications: Array.isArray(row.certifications) ? row.certifications : ['CE', 'ISO 9001'],
+            warranty: row.warranty || '1-Year Commercial Warranty',
+            leadTimeDays: row.lead_time_days ?? 1,
+            weightKg: row.weight_kg !== null && row.weight_kg !== undefined ? Number(row.weight_kg) : 0,
+            isPopular: Boolean(row.is_popular),
+          };
+        });
       }
     } catch (err) {
       console.warn('Supabase product query error:', err);

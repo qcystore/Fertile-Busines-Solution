@@ -10,7 +10,6 @@ import {
   getProductById,
   getCatalogCategoryTree,
 } from '../lib/supabase';
-import { CATEGORIES as DEFAULT_CATEGORIES } from '../data/products';
 
 interface QuoteContextType {
   products: Product[];
@@ -173,16 +172,14 @@ export const QuoteProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
   }, []);
 
-  // Live Catalog Categories & Subcategories State (default + custom admin-created categories from Supabase)
-  const [categories, setCategories] = useState<string[]>([...DEFAULT_CATEGORIES]);
+  // Live Catalog Categories & Subcategories State (loaded strictly from Supabase)
+  const [categories, setCategories] = useState<string[]>(['All Categories']);
   const [subcategoriesByCategory, setSubcategoriesByCategory] = useState<Record<string, string[]>>({});
 
   const refreshCategories = useCallback(async (bypassCache = false) => {
     try {
       const tree = await getCatalogCategoryTree(bypassCache);
-      if (tree.categories.length > 0) {
-        setCategories(tree.categories);
-      }
+      setCategories(tree.categories.length > 0 ? tree.categories : ['All Categories']);
       setSubcategoriesByCategory(tree.subcategoriesByCategory || {});
     } catch (e) {
       console.warn('Failed to load categories from database:', e);

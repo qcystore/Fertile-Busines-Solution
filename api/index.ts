@@ -206,16 +206,123 @@ function getPublicSupabase(): SupabaseClient | null {
   });
 }
 
+const MCAT_DELIMITER = '||~mcat~||';
+
+interface EncodedAdditionalCategory {
+  id: string;
+  category: string;
+  subcategory: string;
+}
+
+function slugifySubToken(value: string): string {
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/(^-|-$)/g, '');
+}
+
+function normalizePrimarySub(primaryCategory: string, rawSub: unknown): string {
+  const cleanSub = typeof rawSub === 'string' ? rawSub.trim().slice(0, 80) : '';
+  if (!cleanSub) return '';
+  if (primaryCategory && cleanSub.toLowerCase() === primaryCategory.trim().toLowerCase()) {
+    return '';
+  }
+  return cleanSub;
+}
+
+function parseRawSubcategoryField(
+  rawValue: unknown,
+  primaryCategory = ''
+): { primarySub: string; additional: EncodedAdditionalCategory[] } {
+  if (typeof rawValue !== 'string' || !rawValue.trim()) {
+    return { primarySub: '', additional: [] };
+  }
+
+  const delimIdx = rawValue.indexOf(MCAT_DELIMITER);
+  const rawPrimary = delimIdx === -1 ? rawValue : rawValue.slice(0, delimIdx);
+  const primarySub = normalizePrimarySub(primaryCategory, rawPrimary);
+
+  if (delimIdx === -1) {
+    return { primarySub, additional: [] };
+  }
+
+  const tail = rawValue.slice(delimIdx + MCAT_DELIMITER.length);
+  const tokens = tail.split(';;').filter(Boolean);
+  const additional: EncodedAdditionalCategory[] = [];
+  const seen = new Set<string>();
+
+  for (const token of tokens) {
+    const match = token.match(/^~cat~([a-zA-Z0-9_-]+)~([a-zA-Z0-9_-]+)~([^~]*)~([^~]*)$/);
+    if (!match) continue;
+    try {
+      const id = match[1];
+      const category = decodeURIComponent(match[3]).trim().slice(0, 80);
+      const subcategory = normalizePrimarySub(category, decodeURIComponent(match[4]));
+      if (!id || !category) continue;
+      const key = `${id.toLowerCase()}::${subcategory.toLowerCase()}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      additional.push({ id, category, subcategory });
+    } catch {
+      // Skip malformed entry
+    }
+  }
+
+  return { primarySub, additional };
+}
+
+function encodeSubcategoryField(
+  primaryCategoryId: string,
+  primaryCategoryName: string,
+  primarySub: string,
+  additional: EncodedAdditionalCategory[]
+): string {
+  const cleanPrimarySub = normalizePrimarySub(primaryCategoryName, primarySub);
+  const seen = new Set<string>();
+  if (primaryCategoryId) {
+    seen.add(`${primaryCategoryId.toLowerCase()}::${cleanPrimarySub.toLowerCase()}`);
+  }
+
+  const encodedTokens: string[] = [];
+  for (const item of additional) {
+    const cleanId = String(item.id || '').trim();
+    const cleanCat = String(item.category || '').trim().slice(0, 80);
+    if (!cleanId || !/^[a-zA-Z0-9_-]+$/.test(cleanId) || !cleanCat) continue;
+    const cleanSub = normalizePrimarySub(cleanCat, item.subcategory);
+    const key = `${cleanId.toLowerCase()}::${cleanSub.toLowerCase()}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+
+    const subSlug = slugifySubToken(cleanSub);
+    const subToken = subSlug ? `sub-${subSlug}` : 'main';
+    encodedTokens.push(
+      `~cat~${cleanId}~${subToken}~${encodeURIComponent(cleanCat)}~${encodeURIComponent(cleanSub)}`
+    );
+    if (encodedTokens.length >= 12) break;
+  }
+
+  if (encodedTokens.length === 0) {
+    return cleanPrimarySub;
+  }
+  return `${cleanPrimarySub}${MCAT_DELIMITER}${encodedTokens.join(';;')}`;
+}
+
 function mapSupabaseProductRow(row: any) {
   const moq = row.wholesale_moq ?? 1;
   const wholesalePrice = Number(row.wholesale_price) || 0;
+  const primaryCategory = row.categories?.name || 'Industrial Tools';
+  const parsedCats = parseRawSubcategoryField(row.subcategory, primaryCategory);
   return {
     id: row.id,
     sku: row.sku,
     name: row.name,
     brand: row.brand,
-    category: row.categories?.name || 'Industrial Tools',
-    subcategory: row.subcategory || '',
+    category: primaryCategory,
+    subcategory: parsedCats.primarySub,
+    additionalCategories: parsedCats.additional.map((a) =>
+      a.subcategory ? { category: a.category, subcategory: a.subcategory } : { category: a.category }
+    ),
     retailPrice: Number(row.retail_price) || 0,
     wholesalePrice,
     wholesaleTiers: [
@@ -274,6 +381,7 @@ async function getSearchIndex(): Promise<SearchIndexEntry[]> {
           sku,
           name,
           brand,
+          subcategory,
           retail_price,
           wholesale_price,
           wholesale_moq,
@@ -294,6 +402,15 @@ async function getSearchIndex(): Promise<SearchIndexEntry[]> {
         const name = String(row.name || '').trim();
         const brand = String(row.brand || '').trim();
         const category = String(row.categories?.name || 'Industrial Tools').trim();
+        const parsedCats = parseRawSubcategoryField(row.subcategory, category);
+        const allCatSearchTerms = [
+          category,
+          parsedCats.primarySub,
+          ...parsedCats.additional.flatMap((a) => [a.category, a.subcategory]),
+        ]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase();
         loaded.push({
           id: row.id,
           sku,
@@ -308,7 +425,7 @@ async function getSearchIndex(): Promise<SearchIndexEntry[]> {
           skuLower: sku.toLowerCase(),
           nameLower: name.toLowerCase(),
           brandLower: brand.toLowerCase(),
-          categoryLower: category.toLowerCase(),
+          categoryLower: allCatSearchTerms,
         });
       }
 
@@ -520,7 +637,23 @@ app.get('/api/products/catalog', async (req, res) => {
     }
 
     const hasCategoryFilter = Boolean(category && category !== 'All Categories');
-    const categoryJoin = hasCategoryFilter ? 'categories!inner' : 'categories';
+    let matchedCategoryId: string | null = null;
+
+    if (hasCategoryFilter) {
+      const { data: catRows } = await client
+        .from('categories')
+        .select('id')
+        .ilike('name', category)
+        .limit(1);
+
+      const candidateId = typeof catRows?.[0]?.id === 'string' ? catRows[0].id.trim() : '';
+      if (!candidateId || !/^[a-zA-Z0-9_-]+$/.test(candidateId)) {
+        const emptyPayload = { data: [], total: 0, page, limit, totalPages: 1 };
+        catalogPageCache.set(cacheKey, { timestamp: Date.now(), payload: emptyPayload });
+        return res.json(emptyPayload);
+      }
+      matchedCategoryId = candidateId;
+    }
 
     let query = client
       .from('products')
@@ -549,7 +682,7 @@ app.get('/api/products/catalog', async (req, res) => {
           lead_time_days,
           weight_kg,
           is_popular,
-          ${categoryJoin} (
+          categories (
             name,
             slug
           )
@@ -558,8 +691,9 @@ app.get('/api/products/catalog', async (req, res) => {
       )
       .eq('is_published', true);
 
-    if (hasCategoryFilter) {
-      query = query.ilike('categories.name', category);
+    if (matchedCategoryId) {
+      // Match products where this category is EITHER the primary category OR an additional category
+      query = query.or(`category_id.eq.${matchedCategoryId},subcategory.ilike.%~cat~${matchedCategoryId}~%`);
     }
 
     if (brand && brand !== 'All') {
@@ -994,14 +1128,14 @@ app.post('/api/admin/products/bulk-import', requireAdmin, async (req, res) => {
 
       const missingNames = new Set<string>();
       categoryNames.forEach((rawName) => {
-        const clean = (rawName || 'Power Tools & Cordless').trim();
+        const clean = String(rawName || '').trim();
         if (clean && !categoryMap.has(clean.toLowerCase())) {
           missingNames.add(clean);
         }
       });
 
       if (categoryMap.size === 0 && missingNames.size === 0) {
-        missingNames.add('Power Tools & Cordless');
+        missingNames.add('Uncategorized');
       }
 
       if (missingNames.size > 0) {
@@ -1013,7 +1147,7 @@ app.post('/api/admin/products/bulk-import', requireAdmin, async (req, res) => {
             id: `cat-${slug}`,
             name,
             slug,
-            description: `${name} industrial equipment & supplies`,
+            description: `${name} equipment & supplies`,
           };
         });
 
@@ -1043,16 +1177,16 @@ app.post('/api/admin/products/bulk-import', requireAdmin, async (req, res) => {
           const { data: emergency } = await adminClient
             .from('categories')
             .insert({
-              id: 'cat-power-tools-cordless',
-              name: 'Power Tools & Cordless',
-              slug: 'power-tools-cordless',
-              description: 'Power tools & equipment',
+              id: 'cat-uncategorized',
+              name: 'Uncategorized',
+              slug: 'uncategorized',
+              description: 'Uncategorized products',
             })
             .select('id')
             .single();
           if (emergency) {
             defaultCategoryId = emergency.id;
-            categoryMap.set('power tools & cordless', defaultCategoryId);
+            categoryMap.set('uncategorized', defaultCategoryId);
           }
         }
       }
@@ -1060,12 +1194,12 @@ app.post('/api/admin/products/bulk-import', requireAdmin, async (req, res) => {
       return { categoryMap, defaultCategoryId };
     };
 
-    const categoryNames = products.map((p: any) => p.category || 'Power Tools & Cordless');
+    const categoryNames = products.map((p: any) => String(p.category || '').trim()).filter(Boolean);
     const { categoryMap, defaultCategoryId } = await ensureCategories(categoryNames);
 
     const rowsToUpsert = products.map((product: any) => {
-      const catName = (product.category || 'Power Tools & Cordless').toLowerCase().trim();
-      const categoryId = categoryMap.get(catName) || defaultCategoryId;
+      const catName = String(product.category || '').toLowerCase().trim();
+      const categoryId = (catName ? categoryMap.get(catName) : undefined) || defaultCategoryId;
       const safeImage = sanitizeImageUrl(product.image);
       const safeGallery = Array.isArray(product.galleryImages)
         ? product.galleryImages.map(sanitizeImageUrl).filter(Boolean)
@@ -1078,7 +1212,7 @@ app.post('/api/admin/products/bulk-import', requireAdmin, async (req, res) => {
         name: String(product.name || '').trim(),
         brand: product.brand || 'INGCO',
         category_id: categoryId,
-        subcategory: product.category || '',
+        subcategory: normalizePrimarySub(String(product.category || ''), product.subcategory),
         retail_price: Number(product.retailPrice) || 0,
         wholesale_price: Number(product.wholesalePrice) || Math.round((Number(product.retailPrice) || 0) * 0.85),
         wholesale_moq: Number(product.wholesaleMoq) || 1,
@@ -1139,24 +1273,34 @@ app.post('/api/admin/product/save', requireAdmin, async (req, res) => {
       return res.status(400).json({ error: 'Product SKU and name are required' });
     }
 
-    // Check or create category
-    const catName = String(product.category || 'Power Tools & Cordless').trim();
-    const { data: existingCats } = await adminClient.from('categories').select('id, name').ilike('name', catName).limit(1);
-    let categoryId = existingCats?.[0]?.id;
+    // Resolve category strictly from submitted category or existing Supabase category (no demo defaults)
+    let catName = String(product.category || '').trim().slice(0, 80);
+    let categoryId: string | undefined;
 
-    if (!categoryId) {
-      const slug = catName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '') || `cat-${Date.now()}`;
-      const { data: newCat } = await adminClient
-        .from('categories')
-        .upsert({ id: `cat-${slug}`, name: catName, slug, description: `${catName} products` }, { onConflict: 'slug' })
-        .select('id')
-        .single();
-      categoryId = newCat?.id;
+    if (catName && catName.toLowerCase() !== 'all categories') {
+      const { data: existingCats } = await adminClient.from('categories').select('id, name').ilike('name', catName).limit(1);
+      categoryId = existingCats?.[0]?.id;
+      if (!categoryId) {
+        const slug = catName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '') || `cat-${Date.now()}`;
+        const { data: newCat } = await adminClient
+          .from('categories')
+          .upsert({ id: `cat-${slug}`, name: catName, slug, description: `${catName} products` }, { onConflict: 'slug' })
+          .select('id')
+          .single();
+        categoryId = newCat?.id;
+      }
     }
 
     if (!categoryId) {
-      const { data: fallbackCat } = await adminClient.from('categories').select('id').limit(1);
+      const { data: fallbackCat } = await adminClient.from('categories').select('id, name').order('name', { ascending: true }).limit(1);
       categoryId = fallbackCat?.[0]?.id;
+      if (!catName && fallbackCat?.[0]?.name) {
+        catName = fallbackCat[0].name;
+      }
+    }
+
+    if (!categoryId) {
+      return res.status(400).json({ error: 'Please create a category in the Categories tab before adding products.' });
     }
 
     const safePrimaryInput = sanitizeImageUrl(product.image);
@@ -1168,12 +1312,35 @@ app.post('/api/admin/product/save', requireAdmin, async (req, res) => {
 
     const primaryImage = safePrimaryInput || galleryImages[0] || '';
 
+    // Resolve optional additional categories/subcategories (max 12 per product)
+    const rawAdditional = Array.isArray(product.additionalCategories) ? product.additionalCategories : [];
+    const resolvedAdditional: EncodedAdditionalCategory[] = [];
+    for (const entry of rawAdditional.slice(0, 12)) {
+      const extraCatName = typeof entry?.category === 'string' ? entry.category.trim().slice(0, 80) : '';
+      if (!extraCatName || extraCatName.toLowerCase() === 'all categories') continue;
+      const extraCatId = await resolveOrCreateCategoryId(adminClient, extraCatName);
+      if (!extraCatId) continue;
+      const extraSubName = normalizePrimarySub(extraCatName, entry?.subcategory);
+      resolvedAdditional.push({
+        id: extraCatId,
+        category: extraCatName,
+        subcategory: extraSubName,
+      });
+    }
+
+    const encodedSubcategory = encodeSubcategoryField(
+      String(categoryId || ''),
+      catName,
+      normalizePrimarySub(catName, product.subcategory),
+      resolvedAdditional
+    );
+
     const rowPayload: Record<string, any> = {
       sku: String(product.sku).trim().toUpperCase(),
       name: String(product.name).trim(),
       brand: String(product.brand || 'TOTAL').trim(),
       category_id: categoryId,
-      subcategory: product.subcategory || '',
+      subcategory: encodedSubcategory,
       retail_price: Number(product.retailPrice) || 0,
       wholesale_price: Number(product.wholesalePrice) || 0,
       wholesale_moq: Math.max(1, Number(product.wholesaleMoq) || 1),
@@ -1301,7 +1468,10 @@ async function resolveOrCreateCategoryId(adminClient: SupabaseClient, rawCategor
   return newCat?.id || null;
 }
 
-// Classify one or multiple products into a main category (and optional subcategory)
+// Classify one or multiple products:
+// - mode = 'set-primary' (default): updates primary category & optional subcategory while preserving existing additional categories (unless additionalCategories is explicitly passed)
+// - mode = 'add-additional': adds target category (and optional subcategory) as an additional category on each product without removing its primary category
+// - mode = 'remove-additional': removes target category/subcategory from each product's additional categories
 app.post('/api/admin/products/classify', requireAdmin, async (req, res) => {
   const adminClient = getAdminSupabase();
   if (!adminClient) {
@@ -1309,7 +1479,10 @@ app.post('/api/admin/products/classify', requireAdmin, async (req, res) => {
   }
 
   try {
-    const { productIds, category, subcategory } = req.body || {};
+    const { productIds, category, subcategory, mode, additionalCategories } = req.body || {};
+    const classifyMode: 'set-primary' | 'add-additional' | 'remove-additional' =
+      mode === 'add-additional' || mode === 'remove-additional' ? mode : 'set-primary';
+
     if (!Array.isArray(productIds) || productIds.length === 0) {
       return res.status(400).json({ error: 'At least one product ID is required' });
     }
@@ -1321,8 +1494,7 @@ app.post('/api/admin/products/classify', requireAdmin, async (req, res) => {
       return res.status(400).json({ error: 'A valid target category is required' });
     }
 
-    // Empty string assigns directly to main category; non-empty assigns to that subcategory under the main category
-    const cleanSubcategory = typeof subcategory === 'string' ? subcategory.trim().slice(0, 80) : '';
+    const cleanSubcategory = normalizePrimarySub(cleanCategory, subcategory);
 
     const cleanIds = productIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0);
     if (cleanIds.length === 0) {
@@ -1334,33 +1506,120 @@ app.post('/api/admin/products/classify', requireAdmin, async (req, res) => {
       return res.status(500).json({ error: 'Failed to resolve target category in Supabase' });
     }
 
-    const { data, error } = await adminClient
+    // Fetch existing rows so we preserve/update additionalCategories cleanly without data loss
+    const { data: existingRows, error: fetchErr } = await adminClient
       .from('products')
-      .update({
-        category_id: categoryId,
-        subcategory: cleanSubcategory,
-        updated_at: new Date().toISOString(),
-      })
-      .in('id', cleanIds)
-      .select('id');
+      .select('id, category_id, subcategory, categories ( name )')
+      .in('id', cleanIds);
 
-    if (error) throw error;
+    if (fetchErr) throw fetchErr;
+    const rows = Array.isArray(existingRows) ? existingRows : [];
+    const nowIso = new Date().toISOString();
+
+    // Pre-resolve explicit additionalCategories list if provided
+    let explicitAdditional: EncodedAdditionalCategory[] | null = null;
+    if (Array.isArray(additionalCategories)) {
+      explicitAdditional = [];
+      for (const entry of additionalCategories.slice(0, 12)) {
+        const extraCatName = typeof entry?.category === 'string' ? entry.category.trim().slice(0, 80) : '';
+        if (!extraCatName || extraCatName.toLowerCase() === 'all categories') continue;
+        const extraCatId = await resolveOrCreateCategoryId(adminClient, extraCatName);
+        if (!extraCatId) continue;
+        explicitAdditional.push({
+          id: extraCatId,
+          category: extraCatName,
+          subcategory: normalizePrimarySub(extraCatName, entry?.subcategory),
+        });
+      }
+    }
+
+    let updatedCount = 0;
+    const updatedProducts: Record<string, { category: string; subcategory: string; additionalCategories: { category: string; subcategory?: string }[] }> = {};
+
+    for (const row of rows as any[]) {
+      const currentPrimaryCatName = String(row.categories?.name || '').trim();
+      const currentPrimaryCatId = String(row.category_id || '').trim();
+      const parsed = parseRawSubcategoryField(row.subcategory, currentPrimaryCatName);
+
+      let nextPrimaryCatId = currentPrimaryCatId;
+      let nextPrimaryCatName = currentPrimaryCatName;
+      let nextPrimarySub = parsed.primarySub;
+      let nextAdditional = [...parsed.additional];
+
+      if (classifyMode === 'set-primary') {
+        nextPrimaryCatId = categoryId;
+        nextPrimaryCatName = cleanCategory;
+        nextPrimarySub = cleanSubcategory;
+        if (explicitAdditional !== null) {
+          nextAdditional = explicitAdditional;
+        }
+      } else if (classifyMode === 'add-additional') {
+        const isSameAsPrimary =
+          currentPrimaryCatId.toLowerCase() === categoryId.toLowerCase() &&
+          parsed.primarySub.toLowerCase() === cleanSubcategory.toLowerCase();
+        if (!isSameAsPrimary) {
+          nextAdditional.push({
+            id: categoryId,
+            category: cleanCategory,
+            subcategory: cleanSubcategory,
+          });
+        }
+      } else if (classifyMode === 'remove-additional') {
+        nextAdditional = nextAdditional.filter(
+          (a) =>
+            !(
+              (a.id.toLowerCase() === categoryId.toLowerCase() || a.category.toLowerCase() === cleanCategory.toLowerCase()) &&
+              a.subcategory.toLowerCase() === cleanSubcategory.toLowerCase()
+            )
+        );
+      }
+
+      const encodedSub = encodeSubcategoryField(
+        nextPrimaryCatId,
+        nextPrimaryCatName,
+        nextPrimarySub,
+        nextAdditional
+      );
+
+      const { error: updErr } = await adminClient
+        .from('products')
+        .update({
+          category_id: nextPrimaryCatId,
+          subcategory: encodedSub,
+          updated_at: nowIso,
+        })
+        .eq('id', row.id);
+
+      if (updErr) throw updErr;
+      updatedCount += 1;
+
+      const reparsed = parseRawSubcategoryField(encodedSub, nextPrimaryCatName);
+      updatedProducts[row.id] = {
+        category: nextPrimaryCatName,
+        subcategory: reparsed.primarySub,
+        additionalCategories: reparsed.additional.map((a) =>
+          a.subcategory ? { category: a.category, subcategory: a.subcategory } : { category: a.category }
+        ),
+      };
+    }
 
     invalidateSearchIndex();
 
     return res.json({
       success: true,
-      updatedCount: data?.length ?? 0,
+      mode: classifyMode,
+      updatedCount,
       category: cleanCategory,
       subcategory: cleanSubcategory,
       categoryId,
+      updatedProducts,
     });
   } catch (err: any) {
     return res.status(500).json({ error: err.message });
   }
 });
 
-// List all main categories + their subcategories with live product counts (Admin only)
+// List all main categories + their subcategories with live product counts (includes primary + additional assignments)
 app.get('/api/admin/categories', requireAdmin, async (_req, res) => {
   const adminClient = getAdminSupabase();
   if (!adminClient) {
@@ -1378,27 +1637,48 @@ app.get('/api/admin/categories', requireAdmin, async (_req, res) => {
     const categoryRows = Array.isArray(cats) ? cats : [];
     const enriched = await Promise.all(
       categoryRows.map(async (c: any) => {
-        const [{ count }, subs] = await Promise.all([
-          adminClient
-            .from('products')
-            .select('id', { count: 'exact', head: true })
-            .eq('category_id', c.id),
-          Promise.resolve(parseSubcategoriesFromIconField(c.icon_name)),
-        ]);
+        const safeCatId = /^[a-zA-Z0-9_-]+$/.test(String(c.id || '')) ? String(c.id) : '';
+        const subs = parseSubcategoriesFromIconField(c.icon_name);
 
-        const subWithCounts = await Promise.all(
-          subs.map(async (sub) => {
-            const { count: subCount } = await adminClient
+        const { count } = safeCatId
+          ? await adminClient
               .from('products')
               .select('id', { count: 'exact', head: true })
-              .eq('category_id', c.id)
-              .ilike('subcategory', sub.name);
-            return {
-              ...sub,
-              productCount: subCount ?? 0,
-            };
-          })
-        );
+              .or(`category_id.eq.${safeCatId},subcategory.ilike.%~cat~${safeCatId}~%`)
+          : await adminClient
+              .from('products')
+              .select('id', { count: 'exact', head: true })
+              .eq('category_id', c.id);
+
+        // Count subcategory membership accurately across primary & additional assignments
+        let subCountsMap = new Map<string, number>();
+        if (subs.length > 0 && safeCatId) {
+          const { data: assignedRows } = await adminClient
+            .from('products')
+            .select('category_id, subcategory')
+            .or(`category_id.eq.${safeCatId},subcategory.ilike.%~cat~${safeCatId}~%`);
+
+          for (const row of (assignedRows || []) as any[]) {
+            const parsed = parseRawSubcategoryField(row.subcategory, c.name);
+            const matchedSubsForRow = new Set<string>();
+            if (row.category_id === c.id && parsed.primarySub) {
+              matchedSubsForRow.add(parsed.primarySub.toLowerCase());
+            }
+            for (const extra of parsed.additional) {
+              if (extra.id === c.id && extra.subcategory) {
+                matchedSubsForRow.add(extra.subcategory.toLowerCase());
+              }
+            }
+            for (const subLower of matchedSubsForRow) {
+              subCountsMap.set(subLower, (subCountsMap.get(subLower) || 0) + 1);
+            }
+          }
+        }
+
+        const subWithCounts = subs.map((sub) => ({
+          ...sub,
+          productCount: subCountsMap.get(sub.name.toLowerCase()) || 0,
+        }));
 
         return {
           id: c.id,
@@ -1574,6 +1854,33 @@ app.put('/api/admin/categories/:id', requireAdmin, async (req, res) => {
 
     if (updateErr) throw updateErr;
 
+    // Also update display name inside any product that lists this category as an additional category
+    if (currentRow.name !== rawName) {
+      const { data: extraTaggedRows } = await adminClient
+        .from('products')
+        .select('id, category_id, subcategory, categories ( name )')
+        .ilike('subcategory', `%~cat~${categoryId}~%`);
+
+      const nowIso = new Date().toISOString();
+      for (const row of (extraTaggedRows || []) as any[]) {
+        const primaryCatName = String(row.categories?.name || '').trim();
+        const parsed = parseRawSubcategoryField(row.subcategory, primaryCatName);
+        const updatedAdditional = parsed.additional.map((a) =>
+          a.id === categoryId ? { ...a, category: rawName } : a
+        );
+        const nextEncoded = encodeSubcategoryField(
+          String(row.category_id || ''),
+          primaryCatName,
+          parsed.primarySub,
+          updatedAdditional
+        );
+        await adminClient
+          .from('products')
+          .update({ subcategory: nextEncoded, updated_at: nowIso })
+          .eq('id', row.id);
+      }
+    }
+
     invalidateSearchIndex();
 
     return res.json({
@@ -1607,7 +1914,7 @@ app.delete('/api/admin/categories/:id', requireAdmin, async (req, res) => {
     const { count, error: countErr } = await adminClient
       .from('products')
       .select('id', { count: 'exact', head: true })
-      .eq('category_id', categoryId);
+      .or(`category_id.eq.${categoryId},subcategory.ilike.%~cat~${categoryId}~%`);
 
     if (countErr) throw countErr;
 
@@ -1768,13 +2075,46 @@ app.put('/api/admin/categories/:id/subcategories/:subId', requireAdmin, async (r
 
     if (updateErr) throw updateErr;
 
-    // Keep all products assigned to the renamed subcategory in sync
+    // Keep all products assigned to the renamed subcategory in sync (preserving any additional categories)
     if (oldName.toLowerCase() !== rawName.toLowerCase()) {
-      await adminClient
+      const { data: affectedRows } = await adminClient
         .from('products')
-        .update({ subcategory: rawName, updated_at: new Date().toISOString() })
-        .eq('category_id', parentId)
-        .ilike('subcategory', oldName);
+        .select('id, category_id, subcategory, categories ( name )')
+        .or(`category_id.eq.${parentId},subcategory.ilike.%~cat~${parentId}~%`);
+
+      const nowIso = new Date().toISOString();
+      for (const row of (affectedRows || []) as any[]) {
+        const primaryCatName = String(row.categories?.name || '').trim();
+        const parsed = parseRawSubcategoryField(row.subcategory, primaryCatName);
+        let changed = false;
+
+        let nextPrimarySub = parsed.primarySub;
+        if (row.category_id === parentId && parsed.primarySub.toLowerCase() === oldName.toLowerCase()) {
+          nextPrimarySub = rawName;
+          changed = true;
+        }
+
+        const nextAdditional = parsed.additional.map((a) => {
+          if (a.id === parentId && a.subcategory.toLowerCase() === oldName.toLowerCase()) {
+            changed = true;
+            return { ...a, subcategory: rawName };
+          }
+          return a;
+        });
+
+        if (changed) {
+          const nextEncoded = encodeSubcategoryField(
+            String(row.category_id || ''),
+            primaryCatName,
+            nextPrimarySub,
+            nextAdditional
+          );
+          await adminClient
+            .from('products')
+            .update({ subcategory: nextEncoded, updated_at: nowIso })
+            .eq('id', row.id);
+        }
+      }
     }
 
     invalidateSearchIndex();
@@ -1830,16 +2170,100 @@ app.delete('/api/admin/categories/:id/subcategories/:subId', requireAdmin, async
 
     if (updateErr) throw updateErr;
 
-    // Clear the deleted subcategory label on assigned products (they remain in the main category)
-    await adminClient
+    // Clear the deleted subcategory label on assigned products (preserving additional categories)
+    const { data: affectedRows } = await adminClient
       .from('products')
-      .update({ subcategory: '', updated_at: new Date().toISOString() })
-      .eq('category_id', parentId)
-      .ilike('subcategory', targetSub.name);
+      .select('id, category_id, subcategory, categories ( name )')
+      .or(`category_id.eq.${parentId},subcategory.ilike.%~cat~${parentId}~%`);
+
+    const nowIso = new Date().toISOString();
+    for (const row of (affectedRows || []) as any[]) {
+      const primaryCatName = String(row.categories?.name || '').trim();
+      const parsed = parseRawSubcategoryField(row.subcategory, primaryCatName);
+      let changed = false;
+
+      let nextPrimarySub = parsed.primarySub;
+      if (row.category_id === parentId && parsed.primarySub.toLowerCase() === targetSub.name.toLowerCase()) {
+        nextPrimarySub = '';
+        changed = true;
+      }
+
+      const nextAdditional = parsed.additional.map((a) => {
+        if (a.id === parentId && a.subcategory.toLowerCase() === targetSub.name.toLowerCase()) {
+          changed = true;
+          return { ...a, subcategory: '' };
+        }
+        return a;
+      });
+
+      if (changed) {
+        const nextEncoded = encodeSubcategoryField(
+          String(row.category_id || ''),
+          primaryCatName,
+          nextPrimarySub,
+          nextAdditional
+        );
+        await adminClient
+          .from('products')
+          .update({ subcategory: nextEncoded, updated_at: nowIso })
+          .eq('id', row.id);
+      }
+    }
 
     invalidateSearchIndex();
 
     return res.json({ success: true, deletedSubId: subId });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+// Prune empty/unused categories (0 primary and 0 additional product assignments) while maintaining all actual assignments
+app.post('/api/admin/categories/prune-empty', requireAdmin, async (_req, res) => {
+  const adminClient = getAdminSupabase();
+  if (!adminClient) {
+    return res.status(500).json({ error: 'Supabase service role client not configured' });
+  }
+
+  try {
+    const { data: cats, error: catErr } = await adminClient
+      .from('categories')
+      .select('id, name')
+      .order('name', { ascending: true });
+
+    if (catErr) throw catErr;
+
+    const rows = Array.isArray(cats) ? cats : [];
+    const emptyIds: string[] = [];
+    const deletedNames: string[] = [];
+
+    for (const c of rows as any[]) {
+      const safeId = /^[a-zA-Z0-9_-]+$/.test(String(c.id || '')) ? String(c.id) : '';
+      if (!safeId) continue;
+
+      const { count, error: countErr } = await adminClient
+        .from('products')
+        .select('id', { count: 'exact', head: true })
+        .or(`category_id.eq.${safeId},subcategory.ilike.%~cat~${safeId}~%`);
+
+      if (countErr) throw countErr;
+      if ((count ?? 0) === 0) {
+        emptyIds.push(safeId);
+        deletedNames.push(String(c.name || safeId));
+      }
+    }
+
+    if (emptyIds.length > 0) {
+      const { error: delErr } = await adminClient.from('categories').delete().in('id', emptyIds);
+      if (delErr) throw delErr;
+      invalidateSearchIndex();
+    }
+
+    return res.json({
+      success: true,
+      deletedCount: emptyIds.length,
+      deletedNames,
+    });
   } catch (err: any) {
     return res.status(500).json({ error: err.message });
   }

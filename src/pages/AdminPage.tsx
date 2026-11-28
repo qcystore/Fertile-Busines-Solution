@@ -1,7 +1,8 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { useQuote } from '../context/QuoteContext';
-import { Product, WholesaleApplication } from '../types';
+import { Product, ProductCategoryAssignment, WholesaleApplication } from '../types';
 import { supabase, verifyAdminAccess, getPaginatedProducts, getOverallProductCount, clearClientSearchCache } from '../lib/supabase';
+import { dedupeAdditionalCategories, formatCategoryAssignment } from '../lib/categoryTags';
 import { processProductCsv } from '../lib/csvParser';
 import { Pagination } from '../components/Pagination';
 import { uploadToCloudinary } from '../lib/cloudinary';
@@ -15,6 +16,7 @@ import {
   Edit3, 
   Check, 
   Image as ImageIcon, 
+  ImageOff,
   DollarSign, 
   ArrowUpRight, 
   RefreshCw, 
@@ -28,7 +30,8 @@ import {
   Shield, 
   Loader2,
   Tags,
-  CornerDownRight
+  CornerDownRight,
+  X
 } from 'lucide-react';
 
 interface AdminSubcategoryItem {
@@ -113,6 +116,7 @@ export const AdminPage: React.FC = () => {
   const [newCategoryDescription, setNewCategoryDescription] = useState('');
   const [isCreatingCategory, setIsCreatingCategory] = useState(false);
   const [deletingCategoryId, setDeletingCategoryId] = useState<string | null>(null);
+  const [isPruningCategories, setIsPruningCategories] = useState(false);
 
   // Edit Main Category State
   const [editingCategoryId, setEditingCategoryId] = useState<string | null>(null);
@@ -484,6 +488,8 @@ export const AdminPage: React.FC = () => {
   const [productsList, setProductsList] = useState<Product[]>(products);
   const [productSearch, setProductSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('All Categories');
+  const [imageFilter, setImageFilter] = useState<'all' | 'no-image' | 'has-image'>('all');
+  const [quickUploadingProductId, setQuickUploadingProductId] = useState<string | null>(null);
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
   const [isAddProductOpen, setIsAddProductOpen] = useState(false);
 
@@ -506,10 +512,15 @@ export const AdminPage: React.FC = () => {
       const res = await getPaginatedProducts({
         category: categoryFilter,
         search: productSearch,
+        imageFilter,
         page: adminProductPage,
         limit: adminProductPageSize,
         includeUnpublished: true,
       });
+      if (res.data.length === 0 && res.total > 0 && adminProductPage > res.totalPages) {
+        setAdminProductPage(res.totalPages);
+        return;
+      }
       setAdminProducts(res.data);
       setAdminTotalCount(res.total);
       setAdminTotalPages(res.totalPages);
@@ -522,11 +533,67 @@ export const AdminPage: React.FC = () => {
 
   useEffect(() => {
     fetchAdminProducts();
-  }, [categoryFilter, productSearch, adminProductPage, adminProductPageSize]);
+  }, [categoryFilter, productSearch, imageFilter, adminProductPage, adminProductPageSize]);
 
   useEffect(() => {
     setAdminProductPage(1);
-  }, [categoryFilter, productSearch]);
+  }, [categoryFilter, productSearch, imageFilter]);
+
+  const handleQuickRowImageUpload = async (prod: Product, files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    const imageFiles = Array.from(files).filter((f) => f.type.startsWith('image/'));
+    if (imageFiles.length === 0) {
+      showToast('Please select a valid image file (PNG, JPG, WebP).', 'warning');
+      return;
+    }
+
+    setQuickUploadingProductId(prod.id);
+    try {
+      const uploadedUrls: string[] = [];
+      for (const file of imageFiles) {
+        const url = await uploadToCloudinary(file);
+        uploadedUrls.push(url);
+      }
+
+      const [firstUrl, ...extraUrls] = uploadedUrls;
+      const existingGallery = (prod.galleryImages || []).filter((u) => u && u.trim() !== '');
+      const mergedGallery = Array.from(new Set([firstUrl, ...extraUrls, ...existingGallery]));
+      const cleanSub = getEffectiveSubcategory(prod.category, prod.subcategory);
+      const updatedProduct: Product = {
+        ...prod,
+        subcategory: cleanSub,
+        additionalCategories: dedupeAdditionalCategories(prod.category, cleanSub, prod.additionalCategories),
+        image: firstUrl,
+        galleryImages: mergedGallery,
+      };
+
+      const headers = await getAdminAuthHeaders();
+      const res = await fetch('/api/admin/product/save', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ product: updatedProduct }),
+      });
+      const data = await parseApiResponse(res);
+
+      if (res.ok && data.success) {
+        clearClientSearchCache();
+        showToast(
+          uploadedUrls.length === 1
+            ? `Uploaded & saved picture for ${prod.sku}!`
+            : `Uploaded & saved ${uploadedUrls.length} pictures for ${prod.sku}!`,
+          'success'
+        );
+        await fetchAdminProducts();
+        refreshProducts();
+      } else {
+        showToast(data.error || `Failed to save picture for ${prod.sku}`, 'warning');
+      }
+    } catch (err: any) {
+      showToast(`Image upload failed: ${err.message}`, 'warning');
+    } finally {
+      setQuickUploadingProductId(null);
+    }
+  };
 
   useEffect(() => {
     setProductsList(products);
@@ -541,12 +608,66 @@ export const AdminPage: React.FC = () => {
   const [isUploadingNewImage, setIsUploadingNewImage] = useState(false);
   const [dragTarget, setDragTarget] = useState<'primary' | 'gallery' | null>(null);
 
-  // Tool Classification State (inline + bulk)
+  // Tool Classification State (inline + bulk + multi-category)
+  const liveCategories = useMemo(() => categories.filter((c) => c !== 'All Categories'), [categories]);
   const [selectedProductIds, setSelectedProductIds] = useState<string[]>([]);
-  const [bulkClassifyCategory, setBulkClassifyCategory] = useState<string>('Power Tools & Cordless');
+  const [bulkClassifyMode, setBulkClassifyMode] = useState<'set-primary' | 'add-additional'>('set-primary');
+  const [bulkClassifyCategory, setBulkClassifyCategory] = useState<string>('');
   const [bulkClassifySubcategory, setBulkClassifySubcategory] = useState<string>('');
   const [classifyingProductId, setClassifyingProductId] = useState<string | null>(null);
   const [isBulkClassifying, setIsBulkClassifying] = useState(false);
+
+  // Inline "+ Extra Category" popover state in Master Catalog rows
+  const [addingExtraForProdId, setAddingExtraForProdId] = useState<string | null>(null);
+  const [inlineExtraCategory, setInlineExtraCategory] = useState<string>('');
+  const [inlineExtraSubcategory, setInlineExtraSubcategory] = useState<string>('');
+
+  // Picker state for adding additional categories inside Edit Product & Add Product
+  const [editExtraCategory, setEditExtraCategory] = useState<string>('');
+  const [editExtraSubcategory, setEditExtraSubcategory] = useState<string>('');
+  const [newExtraCategory, setNewExtraCategory] = useState<string>('');
+  const [newExtraSubcategory, setNewExtraSubcategory] = useState<string>('');
+
+  const handlePruneEmptyCategories = async () => {
+    const emptyCats = adminCategories.filter((c) => c.productCount === 0);
+    if (emptyCats.length === 0) {
+      showToast('All categories currently have products assigned.', 'info');
+      return;
+    }
+    const previewNames = emptyCats.slice(0, 6).map((c) => c.name).join(', ');
+    const moreSuffix = emptyCats.length > 6 ? `, +${emptyCats.length - 6} more` : '';
+    if (
+      !window.confirm(
+        `Remove ${emptyCats.length} empty categor${emptyCats.length === 1 ? 'y' : 'ies'} with 0 assigned products (${previewNames}${moreSuffix})?\n\nAll categories with actual product assignments will be kept intact.`
+      )
+    ) {
+      return;
+    }
+
+    setIsPruningCategories(true);
+    try {
+      const headers = await getAdminAuthHeaders();
+      const res = await fetch('/api/admin/categories/prune-empty', {
+        method: 'POST',
+        headers,
+      });
+      const data = await parseApiResponse(res);
+      if (res.ok && data.success) {
+        clearClientSearchCache();
+        await Promise.all([fetchAdminCategories(), refreshCategories(true)]);
+        showToast(
+          `Removed ${data.deletedCount || 0} empty categor${data.deletedCount === 1 ? 'y' : 'ies'}. All assigned categories preserved.`,
+          'success'
+        );
+      } else {
+        showToast(data.error || 'Failed to prune empty categories', 'warning');
+      }
+    } catch (err: any) {
+      showToast(`Error removing empty categories: ${err.message}`, 'warning');
+    } finally {
+      setIsPruningCategories(false);
+    }
+  };
 
   const toggleSelectProduct = (id: string) => {
     setSelectedProductIds((prev) =>
@@ -578,22 +699,37 @@ export const AdminPage: React.FC = () => {
           productIds: [prod.id],
           category: nextCategory,
           subcategory: cleanNextSub,
+          mode: 'set-primary',
         }),
       });
       const data = await parseApiResponse(res);
       if (res.ok && data.success) {
+        const serverPatch = data.updatedProducts?.[prod.id];
+        const nextAdditional = serverPatch?.additionalCategories ?? prod.additionalCategories ?? [];
         setAdminProducts((prev) =>
-          prev.map((p) => (p.id === prod.id ? { ...p, category: nextCategory, subcategory: cleanNextSub } : p))
+          prev.map((p) =>
+            p.id === prod.id
+              ? { ...p, category: nextCategory, subcategory: cleanNextSub, additionalCategories: nextAdditional }
+              : p
+          )
         );
         setProductsList((prev) =>
-          prev.map((p) => (p.id === prod.id ? { ...p, category: nextCategory, subcategory: cleanNextSub } : p))
+          prev.map((p) =>
+            p.id === prod.id
+              ? { ...p, category: nextCategory, subcategory: cleanNextSub, additionalCategories: nextAdditional }
+              : p
+          )
         );
         if (editingProduct?.id === prod.id) {
-          setEditingProduct((prev) => (prev ? { ...prev, category: nextCategory, subcategory: cleanNextSub } : prev));
+          setEditingProduct((prev) =>
+            prev
+              ? { ...prev, category: nextCategory, subcategory: cleanNextSub, additionalCategories: nextAdditional }
+              : prev
+          );
         }
         clearClientSearchCache();
         const targetLabel = cleanNextSub ? `${nextCategory} › ${cleanNextSub}` : nextCategory;
-        showToast(`Classified ${prod.sku} under ${targetLabel}`, 'success');
+        showToast(`Updated primary category for ${prod.sku} to ${targetLabel}`, 'success');
         if (categoryFilter !== 'All Categories' && categoryFilter !== nextCategory) {
           fetchAdminProducts();
         }
@@ -602,6 +738,63 @@ export const AdminPage: React.FC = () => {
       }
     } catch (err: any) {
       showToast(`Classification error: ${err.message}`, 'warning');
+    } finally {
+      setClassifyingProductId(null);
+    }
+  };
+
+  const handleAdditionalCategoryMutation = async (
+    prod: Product,
+    mode: 'add-additional' | 'remove-additional',
+    targetCategory: string,
+    targetSubcategory = ''
+  ) => {
+    const cleanCat = targetCategory.trim();
+    const cleanSub = targetSubcategory.trim();
+    if (!cleanCat) return;
+    setClassifyingProductId(prod.id);
+    try {
+      const headers = await getAdminAuthHeaders();
+      const res = await fetch('/api/admin/products/classify', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          productIds: [prod.id],
+          category: cleanCat,
+          subcategory: cleanSub,
+          mode,
+        }),
+      });
+      const data = await parseApiResponse(res);
+      if (res.ok && data.success) {
+        const serverPatch = data.updatedProducts?.[prod.id];
+        const nextAdditional: ProductCategoryAssignment[] = serverPatch?.additionalCategories ?? [];
+        setAdminProducts((prev) =>
+          prev.map((p) => (p.id === prod.id ? { ...p, additionalCategories: nextAdditional } : p))
+        );
+        setProductsList((prev) =>
+          prev.map((p) => (p.id === prod.id ? { ...p, additionalCategories: nextAdditional } : p))
+        );
+        if (editingProduct?.id === prod.id) {
+          setEditingProduct((prev) => (prev ? { ...prev, additionalCategories: nextAdditional } : prev));
+        }
+        clearClientSearchCache();
+        setAddingExtraForProdId(null);
+        const label = formatCategoryAssignment(cleanCat, cleanSub);
+        showToast(
+          mode === 'add-additional'
+            ? `Added "${label}" to ${prod.sku}`
+            : `Removed "${label}" from ${prod.sku}`,
+          mode === 'add-additional' ? 'success' : 'info'
+        );
+        if (mode === 'remove-additional' && categoryFilter !== 'All Categories') {
+          fetchAdminProducts();
+        }
+      } else {
+        showToast(data.error || `Failed to update categories for ${prod.sku}`, 'warning');
+      }
+    } catch (err: any) {
+      showToast(`Category update error: ${err.message}`, 'warning');
     } finally {
       setClassifyingProductId(null);
     }
@@ -620,12 +813,19 @@ export const AdminPage: React.FC = () => {
           productIds: selectedProductIds,
           category: bulkClassifyCategory,
           subcategory: cleanSub,
+          mode: bulkClassifyMode,
         }),
       });
       const data = await parseApiResponse(res);
       if (res.ok && data.success) {
         const targetLabel = cleanSub ? `${bulkClassifyCategory} › ${cleanSub}` : bulkClassifyCategory;
-        showToast(`Classified ${data.updatedCount || selectedProductIds.length} products into ${targetLabel}`, 'success');
+        const count = data.updatedCount || selectedProductIds.length;
+        showToast(
+          bulkClassifyMode === 'add-additional'
+            ? `Added ${targetLabel} as an additional category on ${count} products`
+            : `Moved ${count} products into ${targetLabel}`,
+          'success'
+        );
         setSelectedProductIds([]);
         setBulkClassifySubcategory('');
         clearClientSearchCache();
@@ -642,28 +842,78 @@ export const AdminPage: React.FC = () => {
   };
 
   const openProductEditor = (prod: Product) => {
+    const cleanSub = getEffectiveSubcategory(prod.category, prod.subcategory);
+    const fallbackExtraCat =
+      liveCategories.find((c) => c !== prod.category) ||
+      liveCategories[0] ||
+      '';
+    setEditExtraCategory(fallbackExtraCat);
+    setEditExtraSubcategory('');
     setEditingProduct({
       ...prod,
-      subcategory: getEffectiveSubcategory(prod.category, prod.subcategory),
+      subcategory: cleanSub,
+      additionalCategories: dedupeAdditionalCategories(prod.category, cleanSub, prod.additionalCategories),
     });
     setActiveTab('edit-product');
   };
 
   // New Product Form State
-  const [newProductForm, setNewProductForm] = useState({
+  const [newProductForm, setNewProductForm] = useState<{
+    sku: string;
+    name: string;
+    brand: string;
+    category: string;
+    subcategory: string;
+    additionalCategories: ProductCategoryAssignment[];
+    retailPrice: number;
+    wholesalePrice: number;
+    wholesaleMoq: number;
+    inventoryCount: number;
+    stockStatus: 'in-stock';
+    image: string;
+    shortDescription: string;
+  }>({
     sku: '',
     name: '',
     brand: '',
-    category: 'Power Tools & Cordless',
+    category: '',
     subcategory: '',
+    additionalCategories: [],
     retailPrice: 0,
     wholesalePrice: 0,
     wholesaleMoq: 1,
     inventoryCount: 0,
-    stockStatus: 'in-stock' as const,
+    stockStatus: 'in-stock',
     image: '',
     shortDescription: '',
   });
+
+  // Keep all category pickers synced strictly with live Supabase categories (no hardcoded demo defaults)
+  useEffect(() => {
+    const firstLive = liveCategories[0] || '';
+    if (!firstLive) return;
+    if (!bulkClassifyCategory || !liveCategories.includes(bulkClassifyCategory)) {
+      setBulkClassifyCategory(firstLive);
+      setBulkClassifySubcategory('');
+    }
+    if (!inlineExtraCategory || !liveCategories.includes(inlineExtraCategory)) {
+      setInlineExtraCategory(firstLive);
+      setInlineExtraSubcategory('');
+    }
+    if (!editExtraCategory || !liveCategories.includes(editExtraCategory)) {
+      setEditExtraCategory(firstLive);
+      setEditExtraSubcategory('');
+    }
+    if (!newExtraCategory || !liveCategories.includes(newExtraCategory)) {
+      setNewExtraCategory(firstLive);
+      setNewExtraSubcategory('');
+    }
+    setNewProductForm((prev) =>
+      prev.category && liveCategories.includes(prev.category)
+        ? prev
+        : { ...prev, category: firstLive, subcategory: '' }
+    );
+  }, [liveCategories]);
 
   // Quote Management State
   const [quoteStatusFilter, setQuoteStatusFilter] = useState<string>('all');
@@ -683,11 +933,14 @@ export const AdminPage: React.FC = () => {
 
     setIsSavingProduct(true);
     try {
+      const cleanSub = getEffectiveSubcategory(updated.category, updated.subcategory);
       const cleanedProduct: Product = {
         ...updated,
         sku: updated.sku.trim().toUpperCase(),
         name: updated.name.trim(),
         brand: updated.brand.trim() || 'TOTAL',
+        subcategory: cleanSub,
+        additionalCategories: dedupeAdditionalCategories(updated.category, cleanSub, updated.additionalCategories),
         retailPrice: Number(updated.retailPrice) || 0,
         wholesalePrice: Number(updated.wholesalePrice) || 0,
         wholesaleMoq: Math.max(1, Number(updated.wholesaleMoq) || 1),
@@ -964,6 +1217,11 @@ export const AdminPage: React.FC = () => {
       brand: newProductForm.brand || 'TOTAL',
       category: newProductForm.category,
       subcategory: newProductForm.subcategory.trim(),
+      additionalCategories: dedupeAdditionalCategories(
+        newProductForm.category,
+        newProductForm.subcategory.trim(),
+        newProductForm.additionalCategories
+      ),
       retailPrice: Number(newProductForm.retailPrice),
       wholesalePrice: Number(newProductForm.wholesalePrice || Math.round(newProductForm.retailPrice * 0.85)),
       wholesaleTiers: [
@@ -1017,8 +1275,9 @@ export const AdminPage: React.FC = () => {
       sku: '',
       name: '',
       brand: '',
-      category: 'Power Tools & Cordless',
+      category: liveCategories[0] || '',
       subcategory: '',
+      additionalCategories: [],
       retailPrice: 0,
       wholesalePrice: 0,
       wholesaleMoq: 1,
@@ -1259,6 +1518,51 @@ export const AdminPage: React.FC = () => {
                   ))}
                 </select>
 
+                {/* Picture Filter (All / No Picture Only / Has Picture) */}
+                <div
+                  role="group"
+                  aria-label="Filter products by picture status"
+                  className="inline-flex items-center bg-white border border-slate-200 rounded-lg p-0.5 shadow-2xs"
+                >
+                  <button
+                    type="button"
+                    onClick={() => setImageFilter('all')}
+                    className={`px-2.5 py-1.5 text-[11px] font-bold rounded-md transition-colors cursor-pointer ${
+                      imageFilter === 'all'
+                        ? 'bg-slate-900 text-white'
+                        : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+                    }`}
+                  >
+                    All
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setImageFilter('no-image')}
+                    className={`px-2.5 py-1.5 text-[11px] font-bold rounded-md transition-colors inline-flex items-center gap-1.5 cursor-pointer ${
+                      imageFilter === 'no-image'
+                        ? 'bg-amber-500 text-slate-950'
+                        : 'text-slate-600 hover:text-amber-800 hover:bg-amber-50'
+                    }`}
+                    title="Show only products missing a picture"
+                  >
+                    <ImageOff className="w-3.5 h-3.5" />
+                    <span>No Picture</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setImageFilter('has-image')}
+                    className={`px-2.5 py-1.5 text-[11px] font-bold rounded-md transition-colors inline-flex items-center gap-1.5 cursor-pointer ${
+                      imageFilter === 'has-image'
+                        ? 'bg-emerald-600 text-white'
+                        : 'text-slate-600 hover:text-emerald-800 hover:bg-emerald-50'
+                    }`}
+                    title="Show only products that already have a picture"
+                  >
+                    <ImageIcon className="w-3.5 h-3.5" />
+                    <span>Has Picture</span>
+                  </button>
+                </div>
+
                 <button
                   type="button"
                   onClick={() => setActiveTab('categories')}
@@ -1272,7 +1576,8 @@ export const AdminPage: React.FC = () => {
                   <span>
                     Showing <strong className="text-slate-900 font-bold">{adminTotalCount > 0 ? (adminProductPage - 1) * adminProductPageSize + 1 : 0}</strong>–
                     <strong className="text-slate-900 font-bold">{Math.min(adminProductPage * adminProductPageSize, adminTotalCount)}</strong> of{' '}
-                    <strong className="text-slate-900 font-bold">{adminTotalCount.toLocaleString()}</strong> items
+                    <strong className="text-slate-900 font-bold">{adminTotalCount.toLocaleString()}</strong>{' '}
+                    {imageFilter === 'no-image' ? 'without pictures' : imageFilter === 'has-image' ? 'with pictures' : 'items'}
                   </span>
                   {isAdminProductsLoading && (
                     <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-600" />
@@ -1289,7 +1594,15 @@ export const AdminPage: React.FC = () => {
                   <span>{selectedProductIds.length} product{selectedProductIds.length === 1 ? '' : 's'} selected</span>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-slate-600 font-medium">Move to:</span>
+                  <select
+                    value={bulkClassifyMode}
+                    onChange={(e) => setBulkClassifyMode(e.target.value as 'set-primary' | 'add-additional')}
+                    aria-label="Bulk classification action"
+                    className="px-2.5 py-1.5 text-xs font-bold bg-white border border-amber-300 rounded-lg text-amber-950 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                  >
+                    <option value="set-primary">Move Primary To:</option>
+                    <option value="add-additional">+ Also Add Category:</option>
+                  </select>
                   <select
                     value={bulkClassifyCategory}
                     onChange={(e) => {
@@ -1321,7 +1634,7 @@ export const AdminPage: React.FC = () => {
                     className="px-3 py-1.5 text-xs font-bold text-slate-950 bg-amber-500 hover:bg-amber-400 rounded-lg transition-colors inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                   >
                     {isBulkClassifying && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                    <span>Apply</span>
+                    <span>{bulkClassifyMode === 'add-additional' ? 'Add Category' : 'Apply'}</span>
                   </button>
                   <button
                     type="button"
@@ -1372,8 +1685,29 @@ export const AdminPage: React.FC = () => {
                     ) : adminProducts.length === 0 ? (
                       <tr>
                         <td colSpan={8} className="py-10 text-center text-slate-500">
-                          <p className="font-semibold text-slate-700">No products found matching filters.</p>
-                          <p className="text-[11px] text-slate-400 mt-1">Try resetting search or category filters.</p>
+                          {imageFilter === 'no-image' ? (
+                            <div className="space-y-2">
+                              <CheckCircle2 className="w-6 h-6 text-emerald-600 mx-auto" />
+                              <p className="font-semibold text-slate-800">
+                                No products missing pictures in this view!
+                              </p>
+                              <p className="text-[11px] text-slate-400">
+                                All matching products already have pictures uploaded.
+                              </p>
+                              <button
+                                type="button"
+                                onClick={() => setImageFilter('all')}
+                                className="mt-1 px-3 py-1.5 text-xs font-bold text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors cursor-pointer"
+                              >
+                                Show All Products
+                              </button>
+                            </div>
+                          ) : (
+                            <>
+                              <p className="font-semibold text-slate-700">No products found matching filters.</p>
+                              <p className="text-[11px] text-slate-400 mt-1">Try resetting search, category, or picture filters.</p>
+                            </>
+                          )}
                         </td>
                       </tr>
                     ) : (
@@ -1402,7 +1736,11 @@ export const AdminPage: React.FC = () => {
                               onClick={() => openProductEditor(prod)}
                               className="flex items-center gap-3 text-left group cursor-pointer"
                             >
-                              <div className="relative w-10 h-10 rounded-lg bg-slate-100 border border-slate-200 shrink-0 overflow-hidden flex items-center justify-center">
+                              <div className={`relative w-10 h-10 rounded-lg border shrink-0 overflow-hidden flex items-center justify-center ${
+                                prod.image && prod.image.trim() !== ''
+                                  ? 'bg-slate-100 border-slate-200'
+                                  : 'bg-amber-50 border-dashed border-amber-300'
+                              }`}>
                                 {prod.image && prod.image.trim() !== '' ? (
                                   <>
                                     <img src={prod.image} alt="" aria-hidden="true" className="absolute inset-0 w-full h-full object-cover scale-125 blur-md opacity-60 pointer-events-none" onError={(e) => { e.currentTarget.style.display = 'none'; }} />
@@ -1410,15 +1748,20 @@ export const AdminPage: React.FC = () => {
                                     <img src={prod.image} alt={prod.name} className="relative z-[1] w-full h-full object-contain" onError={(e) => { e.currentTarget.style.display = 'none'; }} />
                                   </>
                                 ) : (
-                                  <Package className="w-5 h-5 text-amber-500/80 stroke-[1.5]" />
+                                  <ImageOff className="w-4 h-4 text-amber-600/90" />
                                 )}
                               </div>
                               <div className="min-w-0 max-w-xs">
                                 <div className="font-bold text-slate-900 truncate group-hover:text-amber-700 transition-colors" title={prod.name}>
                                   {prod.name}
                                 </div>
-                                <div className="text-[11px] text-slate-500">
-                                  {prod.brand} • {prod.depotLocation}
+                                <div className="text-[11px] text-slate-500 flex items-center gap-1.5">
+                                  <span className="truncate">{prod.brand} • {prod.depotLocation}</span>
+                                  {(!prod.image || prod.image.trim() === '') && (
+                                    <span className="shrink-0 text-[10px] font-bold text-amber-800 bg-amber-100/80 px-1.5 py-0.5 rounded">
+                                      No pic
+                                    </span>
+                                  )}
                                 </div>
                               </div>
                             </button>
@@ -1429,21 +1772,23 @@ export const AdminPage: React.FC = () => {
                             {prod.sku}
                           </td>
 
-                          {/* Inline Main Category & Subcategory Classification Dropdowns */}
+                          {/* Inline Main Category, Subcategory & Additional Categories */}
                           <td className="py-3 px-4 text-slate-600">
                             {(() => {
                               const availableSubs = subcategoriesByCategory[prod.category] || [];
                               const effectiveSub = getEffectiveSubcategory(prod.category, prod.subcategory);
                               const showSubSelect = availableSubs.length > 0 || Boolean(effectiveSub);
+                              const extras = prod.additionalCategories || [];
+                              const isAddingHere = addingExtraForProdId === prod.id;
                               return (
                                 <div className="flex items-start gap-1.5">
-                                  <div className="flex flex-col gap-1">
+                                  <div className="flex flex-col gap-1 max-w-[230px]">
                                     <select
                                       value={prod.category}
                                       disabled={classifyingProductId === prod.id}
                                       onChange={(e) => handleQuickClassify(prod, e.target.value, '')}
-                                      aria-label={`Main category for ${prod.name}`}
-                                      className="max-w-[190px] px-2 py-1 rounded-md text-[11px] font-semibold bg-slate-50 hover:bg-white border border-slate-200 text-slate-800 focus:outline-none focus:ring-2 focus:ring-amber-500 cursor-pointer disabled:opacity-50"
+                                      aria-label={`Primary category for ${prod.name}`}
+                                      className="max-w-[205px] px-2 py-1 rounded-md text-[11px] font-semibold bg-slate-50 hover:bg-white border border-slate-200 text-slate-800 focus:outline-none focus:ring-2 focus:ring-amber-500 cursor-pointer disabled:opacity-50"
                                     >
                                       {!categories.includes(prod.category) && prod.category && (
                                         <option value={prod.category}>{prod.category}</option>
@@ -1457,8 +1802,8 @@ export const AdminPage: React.FC = () => {
                                         value={effectiveSub}
                                         disabled={classifyingProductId === prod.id}
                                         onChange={(e) => handleQuickClassify(prod, prod.category, e.target.value)}
-                                        aria-label={`Subcategory for ${prod.name}`}
-                                        className="max-w-[190px] px-2 py-0.5 rounded-md text-[10px] font-medium bg-white border border-slate-200/90 text-slate-600 focus:outline-none focus:ring-2 focus:ring-amber-500 cursor-pointer disabled:opacity-50"
+                                        aria-label={`Primary subcategory for ${prod.name}`}
+                                        className="max-w-[205px] px-2 py-0.5 rounded-md text-[10px] font-medium bg-white border border-slate-200/90 text-slate-600 focus:outline-none focus:ring-2 focus:ring-amber-500 cursor-pointer disabled:opacity-50"
                                       >
                                         <option value="">Main Category Only</option>
                                         {effectiveSub && !availableSubs.includes(effectiveSub) && (
@@ -1468,6 +1813,109 @@ export const AdminPage: React.FC = () => {
                                           <option key={sub} value={sub}>↳ {sub}</option>
                                         ))}
                                       </select>
+                                    )}
+
+                                    {/* Additional Categories Chips + Inline "+ Also In" Picker */}
+                                    <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                                      {extras.map((extra, idx) => (
+                                        <span
+                                          key={`${extra.category}-${extra.subcategory || ''}-${idx}`}
+                                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200/90 text-[10px] font-semibold text-amber-900 max-w-[205px]"
+                                          title={`Also listed in ${formatCategoryAssignment(extra.category, extra.subcategory)}`}
+                                        >
+                                          <span className="truncate">
+                                            + {formatCategoryAssignment(extra.category, extra.subcategory)}
+                                          </span>
+                                          <button
+                                            type="button"
+                                            disabled={classifyingProductId === prod.id}
+                                            onClick={() =>
+                                              handleAdditionalCategoryMutation(
+                                                prod,
+                                                'remove-additional',
+                                                extra.category,
+                                                extra.subcategory || ''
+                                              )
+                                            }
+                                            aria-label={`Remove ${extra.category} from ${prod.name}`}
+                                            className="text-amber-700 hover:text-rose-600 cursor-pointer shrink-0 disabled:opacity-40"
+                                          >
+                                            <X className="w-2.5 h-2.5" />
+                                          </button>
+                                        </span>
+                                      ))}
+
+                                      {!isAddingHere && (
+                                        <button
+                                          type="button"
+                                          disabled={classifyingProductId === prod.id}
+                                          onClick={() => {
+                                            const defaultCat =
+                                              liveCategories.find((c) => c !== prod.category) ||
+                                              liveCategories[0] ||
+                                              '';
+                                            setInlineExtraCategory(defaultCat);
+                                            setInlineExtraSubcategory('');
+                                            setAddingExtraForProdId(prod.id);
+                                          }}
+                                          className="text-[10px] font-semibold text-slate-500 hover:text-amber-800 px-1.5 py-0.5 rounded border border-dashed border-slate-300 hover:border-amber-400 hover:bg-amber-50/50 transition-colors cursor-pointer"
+                                        >
+                                          + Extra Cat
+                                        </button>
+                                      )}
+                                    </div>
+
+                                    {isAddingHere && (
+                                      <div className="mt-1 p-2 rounded-lg bg-amber-50/70 border border-amber-200 space-y-1.5">
+                                        <select
+                                          value={inlineExtraCategory}
+                                          onChange={(e) => {
+                                            setInlineExtraCategory(e.target.value);
+                                            setInlineExtraSubcategory('');
+                                          }}
+                                          className="w-full px-1.5 py-1 rounded text-[10px] font-semibold bg-white border border-amber-300 text-slate-800"
+                                        >
+                                          {categories.filter((c) => c !== 'All Categories').map((cat) => (
+                                            <option key={cat} value={cat}>{cat}</option>
+                                          ))}
+                                        </select>
+                                        {(subcategoriesByCategory[inlineExtraCategory] || []).length > 0 && (
+                                          <select
+                                            value={inlineExtraSubcategory}
+                                            onChange={(e) => setInlineExtraSubcategory(e.target.value)}
+                                            className="w-full px-1.5 py-1 rounded text-[10px] bg-white border border-amber-300 text-slate-700"
+                                          >
+                                            <option value="">Main Category Only</option>
+                                            {(subcategoriesByCategory[inlineExtraCategory] || []).map((sub) => (
+                                              <option key={sub} value={sub}>↳ {sub}</option>
+                                            ))}
+                                          </select>
+                                        )}
+                                        <div className="flex items-center gap-1">
+                                          <button
+                                            type="button"
+                                            disabled={classifyingProductId === prod.id}
+                                            onClick={() =>
+                                              handleAdditionalCategoryMutation(
+                                                prod,
+                                                'add-additional',
+                                                inlineExtraCategory,
+                                                inlineExtraSubcategory
+                                              )
+                                            }
+                                            className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer disabled:opacity-50"
+                                          >
+                                            Add
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => setAddingExtraForProdId(null)}
+                                            className="px-2 py-0.5 rounded text-[10px] font-semibold bg-white border border-slate-200 text-slate-600 cursor-pointer"
+                                          >
+                                            Cancel
+                                          </button>
+                                        </div>
+                                      </div>
                                     )}
                                   </div>
                                   {classifyingProductId === prod.id && (
@@ -1508,12 +1956,45 @@ export const AdminPage: React.FC = () => {
                           {/* Actions */}
                           <td className="py-3 px-4 text-right">
                             <div className="inline-flex items-center justify-end gap-1.5">
+                              {(!prod.image || prod.image.trim() === '') && (
+                                <label
+                                  className={`px-2.5 py-1.5 rounded-md text-[11px] font-bold border transition-colors inline-flex items-center gap-1 cursor-pointer ${
+                                    quickUploadingProductId === prod.id
+                                      ? 'bg-amber-100 text-amber-900 border-amber-300 opacity-75 pointer-events-none'
+                                      : 'bg-amber-500 hover:bg-amber-400 text-slate-950 border-amber-500'
+                                  }`}
+                                  title="Upload picture directly to Cloudinary & save"
+                                >
+                                  {quickUploadingProductId === prod.id ? (
+                                    <>
+                                      <Loader2 className="w-3 h-3 animate-spin" />
+                                      <span>Uploading...</span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Upload className="w-3 h-3" />
+                                      <span>Upload Pic</span>
+                                    </>
+                                  )}
+                                  <input
+                                    type="file"
+                                    accept="image/*"
+                                    multiple
+                                    disabled={quickUploadingProductId !== null}
+                                    className="hidden"
+                                    onChange={(e) => {
+                                      handleQuickRowImageUpload(prod, e.target.files);
+                                      e.currentTarget.value = '';
+                                    }}
+                                  />
+                                </label>
+                              )}
                               <button
                                 onClick={() => openProductEditor(prod)}
                                 className="px-2.5 py-1.5 rounded-md text-[11px] font-semibold text-slate-700 hover:text-amber-800 hover:bg-amber-50 border border-slate-200 transition-colors inline-flex items-center gap-1 cursor-pointer"
                               >
                                 <Edit3 className="w-3 h-3" />
-                                <span>Edit Product</span>
+                                <span>Edit</span>
                               </button>
                               <button
                                 type="button"
@@ -1633,15 +2114,35 @@ export const AdminPage: React.FC = () => {
                     Edit any main category or subcategory, add new subcategories underneath a main category, or delete empty categories.
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={fetchAdminCategories}
-                  disabled={isCategoriesLoading}
-                  className="px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white hover:bg-slate-100 border border-slate-200 rounded-lg inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${isCategoriesLoading ? 'animate-spin' : ''}`} />
-                  <span>Refresh</span>
-                </button>
+                <div className="flex items-center gap-2">
+                  {adminCategories.some((c) => c.productCount === 0) && (
+                    <button
+                      type="button"
+                      onClick={handlePruneEmptyCategories}
+                      disabled={isPruningCategories}
+                      className="px-3 py-1.5 text-xs font-bold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-lg inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      title="Delete all categories that have 0 assigned products while keeping every assigned category"
+                    >
+                      {isPruningCategories ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Trash2 className="w-3.5 h-3.5" />
+                      )}
+                      <span>
+                        Remove Empty ({adminCategories.filter((c) => c.productCount === 0).length})
+                      </span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={fetchAdminCategories}
+                    disabled={isCategoriesLoading}
+                    className="px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white hover:bg-slate-100 border border-slate-200 rounded-lg inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${isCategoriesLoading ? 'animate-spin' : ''}`} />
+                    <span>Refresh</span>
+                  </button>
+                </div>
               </div>
 
               {isCategoriesLoading && adminCategories.length === 0 ? (
@@ -2059,7 +2560,7 @@ export const AdminPage: React.FC = () => {
                         />
                       </div>
                       <div>
-                        <label className="font-semibold text-slate-700 block mb-1">Main Category</label>
+                        <label className="font-semibold text-slate-700 block mb-1">Primary Main Category</label>
                         <select
                           value={editingProduct.category}
                           onChange={(e) => {
@@ -2067,7 +2568,16 @@ export const AdminPage: React.FC = () => {
                             const nextSubs = subcategoriesByCategory[nextCat] || [];
                             const currentSub = getEffectiveSubcategory(editingProduct.category, editingProduct.subcategory);
                             const keepSub = nextSubs.includes(currentSub) ? currentSub : '';
-                            setEditingProduct({ ...editingProduct, category: nextCat, subcategory: keepSub });
+                            setEditingProduct({
+                              ...editingProduct,
+                              category: nextCat,
+                              subcategory: keepSub,
+                              additionalCategories: dedupeAdditionalCategories(
+                                nextCat,
+                                keepSub,
+                                editingProduct.additionalCategories
+                              ),
+                            });
                           }}
                           className="w-full px-3 py-2 border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500"
                         >
@@ -2084,7 +2594,7 @@ export const AdminPage: React.FC = () => {
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div>
                         <div className="flex items-center justify-between mb-1">
-                          <label className="font-semibold text-slate-700">Subcategory (Optional)</label>
+                          <label className="font-semibold text-slate-700">Primary Subcategory (Optional)</label>
                           <button
                             type="button"
                             onClick={() => setActiveTab('categories')}
@@ -2099,7 +2609,17 @@ export const AdminPage: React.FC = () => {
                           return (
                             <select
                               value={currentSub}
-                              onChange={(e) => setEditingProduct({ ...editingProduct, subcategory: e.target.value })}
+                              onChange={(e) =>
+                                setEditingProduct({
+                                  ...editingProduct,
+                                  subcategory: e.target.value,
+                                  additionalCategories: dedupeAdditionalCategories(
+                                    editingProduct.category,
+                                    e.target.value,
+                                    editingProduct.additionalCategories
+                                  ),
+                                })
+                              }
                               className="w-full px-3 py-2 border border-slate-200 rounded-lg text-slate-900 bg-white focus:outline-none focus:ring-2 focus:ring-amber-500"
                             >
                               <option value="">Main Category Only (No Subcategory)</option>
@@ -2121,6 +2641,107 @@ export const AdminPage: React.FC = () => {
                           onChange={(e) => setEditingProduct({ ...editingProduct, depotLocation: e.target.value })}
                           className="w-full px-3 py-2 border border-slate-200 rounded-lg text-slate-900"
                         />
+                      </div>
+                    </div>
+
+                    {/* Additional Categories & Subcategories (Multi-Category Support) */}
+                    <div className="pt-3 border-t border-slate-100 space-y-2.5">
+                      <div>
+                        <div className="font-semibold text-slate-700">
+                          Additional Categories &amp; Subcategories (Optional)
+                        </div>
+                        <p className="text-[11px] text-slate-500">
+                          Assign this tool to extra categories so shoppers find it under every relevant section.
+                        </p>
+                      </div>
+
+                      {(editingProduct.additionalCategories || []).length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {(editingProduct.additionalCategories || []).map((extra, idx) => (
+                            <span
+                              key={`${extra.category}-${extra.subcategory || ''}-${idx}`}
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-50 border border-amber-200 text-[11px] font-bold text-amber-950"
+                            >
+                              <span>{formatCategoryAssignment(extra.category, extra.subcategory)}</span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setEditingProduct({
+                                    ...editingProduct,
+                                    additionalCategories: (editingProduct.additionalCategories || []).filter(
+                                      (_, i) => i !== idx
+                                    ),
+                                  })
+                                }
+                                aria-label={`Remove ${extra.category}`}
+                                className="text-amber-700 hover:text-rose-600 cursor-pointer"
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            </span>
+                          ))}
+                        </div>
+                      )}
+
+                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center bg-slate-50 border border-slate-200/80 rounded-lg p-2.5">
+                        <div className="sm:col-span-5">
+                          <select
+                            value={editExtraCategory}
+                            onChange={(e) => {
+                              setEditExtraCategory(e.target.value);
+                              setEditExtraSubcategory('');
+                            }}
+                            aria-label="Additional main category"
+                            className="w-full px-2.5 py-1.5 border border-slate-200 rounded-md text-xs bg-white text-slate-800"
+                          >
+                            {categories.filter((c) => c !== 'All Categories').map((c) => (
+                              <option key={c} value={c}>{c}</option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="sm:col-span-4">
+                          <select
+                            value={editExtraSubcategory}
+                            onChange={(e) => setEditExtraSubcategory(e.target.value)}
+                            aria-label="Additional subcategory"
+                            className="w-full px-2.5 py-1.5 border border-slate-200 rounded-md text-xs bg-white text-slate-700"
+                          >
+                            <option value="">Main Category Only</option>
+                            {(subcategoriesByCategory[editExtraCategory] || []).map((sub) => (
+                              <option key={sub} value={sub}>↳ {sub}</option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="sm:col-span-3">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const currentSub = getEffectiveSubcategory(
+                                editingProduct.category,
+                                editingProduct.subcategory
+                              );
+                              const nextList = dedupeAdditionalCategories(editingProduct.category, currentSub, [
+                                ...(editingProduct.additionalCategories || []),
+                                editExtraSubcategory
+                                  ? { category: editExtraCategory, subcategory: editExtraSubcategory }
+                                  : { category: editExtraCategory },
+                              ]);
+                              if (nextList.length === (editingProduct.additionalCategories || []).length) {
+                                showToast('This category/subcategory is already assigned to this product.', 'info');
+                                return;
+                              }
+                              setEditingProduct({
+                                ...editingProduct,
+                                additionalCategories: nextList,
+                              });
+                              setEditExtraSubcategory('');
+                            }}
+                            className="w-full px-2.5 py-1.5 text-xs font-bold text-slate-950 bg-amber-500 hover:bg-amber-400 rounded-md inline-flex items-center justify-center gap-1 cursor-pointer"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            <span>Add</span>
+                          </button>
+                        </div>
                       </div>
                     </div>
                   </div>
@@ -3269,16 +3890,22 @@ export const AdminPage: React.FC = () => {
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label className="font-semibold text-slate-700 block mb-1">Main Category</label>
+                    <label className="font-semibold text-slate-700 block mb-1">Primary Main Category</label>
                     <select
                       value={newProductForm.category}
-                      onChange={(e) =>
+                      onChange={(e) => {
+                        const nextCat = e.target.value;
                         setNewProductForm({
                           ...newProductForm,
-                          category: e.target.value,
+                          category: nextCat,
                           subcategory: '',
-                        })
-                      }
+                          additionalCategories: dedupeAdditionalCategories(
+                            nextCat,
+                            '',
+                            newProductForm.additionalCategories
+                          ),
+                        });
+                      }}
                       className="w-full px-3 py-2 border border-slate-200 rounded-lg text-slate-900"
                     >
                       {categories.filter(c => c !== 'All Categories').map(c => (
@@ -3287,10 +3914,20 @@ export const AdminPage: React.FC = () => {
                     </select>
                   </div>
                   <div>
-                    <label className="font-semibold text-slate-700 block mb-1">Subcategory (Optional)</label>
+                    <label className="font-semibold text-slate-700 block mb-1">Primary Subcategory (Optional)</label>
                     <select
                       value={newProductForm.subcategory}
-                      onChange={(e) => setNewProductForm({ ...newProductForm, subcategory: e.target.value })}
+                      onChange={(e) =>
+                        setNewProductForm({
+                          ...newProductForm,
+                          subcategory: e.target.value,
+                          additionalCategories: dedupeAdditionalCategories(
+                            newProductForm.category,
+                            e.target.value,
+                            newProductForm.additionalCategories
+                          ),
+                        })
+                      }
                       className="w-full px-3 py-2 border border-slate-200 rounded-lg text-slate-900 bg-white"
                     >
                       <option value="">Main Category Only</option>
@@ -3298,6 +3935,95 @@ export const AdminPage: React.FC = () => {
                         <option key={sub} value={sub}>{sub}</option>
                       ))}
                     </select>
+                  </div>
+                </div>
+
+                {/* Additional Categories (Optional) */}
+                <div className="bg-slate-50 border border-slate-200 rounded-lg p-2.5 space-y-2">
+                  <div className="text-[11px] font-semibold text-slate-700">
+                    Also Add to Additional Categories (Optional)
+                  </div>
+                  {newProductForm.additionalCategories.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {newProductForm.additionalCategories.map((extra, idx) => (
+                        <span
+                          key={`${extra.category}-${extra.subcategory || ''}-${idx}`}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-[10px] font-bold text-amber-950"
+                        >
+                          <span>{formatCategoryAssignment(extra.category, extra.subcategory)}</span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setNewProductForm({
+                                ...newProductForm,
+                                additionalCategories: newProductForm.additionalCategories.filter((_, i) => i !== idx),
+                              })
+                            }
+                            aria-label={`Remove ${extra.category}`}
+                            className="text-amber-700 hover:text-rose-600 cursor-pointer"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-1.5 items-center">
+                    <div className="sm:col-span-5">
+                      <select
+                        value={newExtraCategory}
+                        onChange={(e) => {
+                          setNewExtraCategory(e.target.value);
+                          setNewExtraSubcategory('');
+                        }}
+                        aria-label="Additional category for new product"
+                        className="w-full px-2 py-1.5 border border-slate-200 rounded-md text-[11px] bg-white text-slate-800"
+                      >
+                        {categories.filter((c) => c !== 'All Categories').map((c) => (
+                          <option key={c} value={c}>{c}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="sm:col-span-4">
+                      <select
+                        value={newExtraSubcategory}
+                        onChange={(e) => setNewExtraSubcategory(e.target.value)}
+                        aria-label="Additional subcategory for new product"
+                        className="w-full px-2 py-1.5 border border-slate-200 rounded-md text-[11px] bg-white text-slate-700"
+                      >
+                        <option value="">Main Only</option>
+                        {(subcategoriesByCategory[newExtraCategory] || []).map((sub) => (
+                          <option key={sub} value={sub}>↳ {sub}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="sm:col-span-3">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const nextList = dedupeAdditionalCategories(
+                            newProductForm.category,
+                            newProductForm.subcategory,
+                            [
+                              ...newProductForm.additionalCategories,
+                              newExtraSubcategory
+                                ? { category: newExtraCategory, subcategory: newExtraSubcategory }
+                                : { category: newExtraCategory },
+                            ]
+                          );
+                          if (nextList.length === newProductForm.additionalCategories.length) {
+                            showToast('Already assigned to this category.', 'info');
+                            return;
+                          }
+                          setNewProductForm({ ...newProductForm, additionalCategories: nextList });
+                          setNewExtraSubcategory('');
+                        }}
+                        className="w-full px-2 py-1.5 text-[11px] font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-md inline-flex items-center justify-center gap-1 cursor-pointer"
+                      >
+                        <Plus className="w-3 h-3" />
+                        <span>Add</span>
+                      </button>
+                    </div>
                   </div>
                 </div>
 

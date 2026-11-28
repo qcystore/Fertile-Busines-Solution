@@ -163,9 +163,24 @@ export const ProductPage: React.FC = () => {
     setTimeout(() => setJustAdded(false), 2000);
   };
 
-  const relatedProducts = product ? products.filter(
-    p => p.category === product.category && p.id !== product.id
-  ).slice(0, 4) : [];
+  const productCategorySet = useMemo(() => {
+    if (!product) return new Set<string>();
+    const set = new Set<string>([product.category.toLowerCase()]);
+    (product.additionalCategories || []).forEach((c) => {
+      if (c?.category) set.add(c.category.toLowerCase());
+    });
+    return set;
+  }, [product]);
+
+  const relatedProducts = product
+    ? products
+        .filter((p) => {
+          if (p.id === product.id) return false;
+          if (productCategorySet.has(p.category.toLowerCase())) return true;
+          return (p.additionalCategories || []).some((c) => c?.category && productCategorySet.has(c.category.toLowerCase()));
+        })
+        .slice(0, 4)
+    : [];
 
   // Fallback if not enough related in same category
   const displayedRelated = relatedProducts.length > 0 
@@ -301,10 +316,20 @@ export const ProductPage: React.FC = () => {
           
           {/* Header & Product Meta */}
           <div className="space-y-3">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
               <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-slate-100 text-slate-700">
-                {product.category}
+                {product.subcategory && product.subcategory.toLowerCase() !== product.category.toLowerCase()
+                  ? `${product.category} › ${product.subcategory}`
+                  : product.category}
               </span>
+              {(product.additionalCategories || []).map((extra, idx) => (
+                <span
+                  key={`${extra.category}-${extra.subcategory || ''}-${idx}`}
+                  className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-50 text-amber-900 border border-amber-200/80"
+                >
+                  {extra.subcategory ? `${extra.category} › ${extra.subcategory}` : extra.category}
+                </span>
+              ))}
               <span className="text-xs text-slate-400">&bull;</span>
               <span className="text-xs text-slate-500 font-medium">Commercial Duty</span>
             </div>

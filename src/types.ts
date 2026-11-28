@@ -13,6 +13,11 @@ export interface TechnicalSpec {
   value: string;
 }
 
+export interface ProductCategoryAssignment {
+  category: string;
+  subcategory?: string;
+}
+
 export interface Product {
   id: string;
   sku: string;
@@ -20,6 +25,7 @@ export interface Product {
   brand: string;
   category: string;
   subcategory: string;
+  additionalCategories?: ProductCategoryAssignment[];
   retailPrice: number;
   wholesalePrice: number; // base wholesale price
   wholesaleTiers: WholesaleTier[];
