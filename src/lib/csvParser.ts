@@ -87,38 +87,112 @@ export function parseRFC4180Csv(rawText: string): string[][] {
  * Infer equipment category from item name, description and SKU
  */
 export function inferCategoryFromItem(name: string, description: string, sku: string): string {
-  const text = `${name} ${description} ${sku}`.toLowerCase();
+  const nameLower = (name || '').toLowerCase();
+  const fullText = `${name || ''} ${description || ''} ${sku || ''}`.toLowerCase();
 
-  if (/bit|disc|blade|drill bit|sanding|flap disc|hole saw|router bit|bimetal|brush|abrasive|consumable/i.test(text)) {
+  // 1. Accessories & Consumables (checked strictly on product NAME first so descriptions mentioning "includes 2 bits" or "brushless" don't hijack power tools)
+  if (
+    /\b(drill bit|driver bit|screw bit|router bit|core bit|sds bit|chisel bit|bit set|hole saw|cutting disc|grinding disc|flap disc|abrasive disc|diamond disc|diamond blade|saw blade|jigsaw blade|reciprocating blade|cutting wheel|grinding wheel|sanding belt|sanding sheet|sandpaper|wire brush|cup brush|wheel brush|carbon brush|glue stick|staple pin|brad nail|welding rod|welding wire|electrode|chuck key|drill chuck|socket adapter|bit holder|extension bar)\b/i.test(
+      nameLower
+    )
+  ) {
+    if (/\b(electrode|welding rod|welding wire)\b/i.test(nameLower)) {
+      return 'Welding & Safety';
+    }
     return 'Accessories & Consumables';
   }
-  if (/concrete mixer|plate compactor|wheelbarrow|steel bar cutter|bender|tiller|rammer|power trowel|floor saw|road saw|hoist/i.test(text)) {
-    return 'Construction Equipment';
-  }
-  if (/water timer|lawn shear|garden sprayer|grass trimmer|lawn mower|hedge trimmer|pruner|chainsaw|blower|water pump|sprayer|irrigation/i.test(text)) {
-    return 'Garden & Outdoor Tools';
-  }
-  if (/fastener|bracket|padlock|lock|chain tie|shelf bracket|hardware|screw|plug|hinge|bolt|hook/i.test(text)) {
-    return 'General Hardware & Tools';
-  }
-  if (/plier|wrench|screwdriver|hammer|socket|chisel|cutter|riveter|staple|tape|file|saw|trowel|spanner|vice|clamp|puller|gun/i.test(text)) {
-    return 'Hand Tools';
-  }
-  if (/work light|torch|headlamp|flashlight|floodlight|lamp/i.test(text)) {
-    return 'Lighting & Flashlights';
-  }
-  if (/laser distance|line laser|multimeter|caliper|ruler|scale|thermometer|measuring wheel|level|detector|tester|multimeter|clamp meter/i.test(text)) {
-    return 'Measuring & Layout Tools';
-  }
-  if (/drill|impact driver|angle grinder|rotary hammer|heat gun|sander|circular saw|jig saw|planer|polisher|cut-off|combo kit|demolition breaker|multi-tool|router|trimmer|blower|compressor|pressure washer/i.test(text)) {
-    return 'Power Tools & Cordless';
-  }
-  if (/tool box|tool bag|backpack|vest|organizer|ladder|glue gun|cart|chest|holster/i.test(text)) {
-    return 'Storage & Jobsite Equipment';
-  }
-  if (/welding|welder|electrode|mma|tig|mig|plasma|flux|safety boot|helmet|goggles|mask|harness|gloves|earplug|earmuff|respirator|safety/i.test(text)) {
+
+  // 2. Welding & Safety
+  if (
+    /\b(welding|welder|inverter welder|electrode|mma|tig|mig|plasma cutter|flux core|welding helmet|electrode holder|earth clamp|safety boot|safety shoe|hard hat|safety helmet|safety goggle|safety glass|face shield|respirator|dust mask|safety harness|work glove|safety glove|leather glove|earplug|earmuff|ear muff|reflective vest|safety vest|raincoat|rain boot)\b/i.test(
+      nameLower
+    )
+  ) {
     return 'Welding & Safety';
   }
+
+  // 3. Construction Equipment (heavy site machinery, mixers, compactors, wheelbarrows, generators, hoists)
+  if (
+    /\b(concrete mixer|plate compactor|wheel\s?barrow|steel bar cutter|rebar|bar bender|tiller|tamping rammer|rammer|power trowel|floor saw|road saw|concrete vibrator|chain hoist|electric hoist|chain block|lever block|scaffold|generator|gasoline generator|diesel generator|inverter generator|jack\s?stand|hydraulic jack|bottle jack|floor jack|pallet truck|concrete cutter)\b/i.test(
+      nameLower
+    )
+  ) {
+    return 'Construction Equipment';
+  }
+
+  // 4. Lighting & Flashlights
+  if (
+    /\b(work light|led light|flood\s?light|flash\s?light|head\s?lamp|torch|inspection lamp|lantern|spotlight|work lamp|camping light)\b/i.test(
+      nameLower
+    )
+  ) {
+    return 'Lighting & Flashlights';
+  }
+
+  // 5. Measuring & Layout Tools
+  if (
+    /\b(laser distance|line laser|cross laser|laser level|spirit level|torpedo level|box level|multimeter|clamp meter|voltage tester|test pencil|caliper|micrometer|measuring tape|steel tape|fiberglass tape|measuring wheel|infrared thermometer|wall detector|stud finder|moisture meter|weighing scale|angle ruler|try square|combination square|protractor|chalk line)\b/i.test(
+      nameLower
+    )
+  ) {
+    return 'Measuring & Layout Tools';
+  }
+
+  // 6. Garden & Outdoor Tools
+  if (
+    /\b(lawn mower|grass trimmer|brush cutter|hedge trimmer|chain\s?saw|leaf blower|garden sprayer|knapsack sprayer|pressure sprayer|pruning shear|pruner|lopper|water timer|garden hose|hose reel|sprinkler|irrigation|water pump|submersible pump|sewage pump|peripheral pump|centrifugal pump|deep well pump|garden fork|rake|shovel|spade|pickaxe|machete|sickle|secateur)\b/i.test(
+      nameLower
+    )
+  ) {
+    return 'Garden & Outdoor Tools';
+  }
+
+  // 7. Power Tools & Cordless (MUST come BEFORE Hand Tools so cordless drills, impact wrenches, rotary hammers, circular saws, heat guns classify here)
+  if (
+    /\b(cordless|combo kit|impact drill|hammer drill|electric drill|magnetic drill|rotary hammer|demolition breaker|demolition hammer|impact driver|impact wrench|angle grinder|bench grinder|die grinder|straight grinder|circular saw|miter saw|mitre saw|jig\s?saw|reciprocating saw|sabre saw|table saw|band saw|cut-off saw|cutoff saw|tile cutter|marble cutter|electric planer|planer|orbital sander|sheet sander|belt sander|drywall sander|sander|polisher|wood router|trimmer router|heat gun|spray gun|paint sprayer|air compressor|pressure washer|high pressure washer|vacuum cleaner|wet and dry vacuum|battery pack|lithium-ion battery|battery charger|fast charger|electric screwdriver|multi-tool|oscillating tool|air nailer|brad nailer|pneumatic|air wrench|air ratchet|air duster|blower|electric mixer|paint mixer|glue gun|soldering iron|soldering gun|hot air gun|bench drill|drill press)\b/i.test(
+      nameLower
+    )
+  ) {
+    return 'Power Tools & Cordless';
+  }
+
+  // 8. Storage & Jobsite Equipment
+  if (
+    /\b(tool box|toolbox|tool bag|tool backpack|tool vest|tool belt|tool chest|tool cabinet|tool trolley|organizer|storage box|ladder|step ladder|extension ladder|platform cart|hand truck|folding cart|trolley|holster|pouch|kneepad|knee pad)\b/i.test(
+      nameLower
+    )
+  ) {
+    return 'Storage & Jobsite Equipment';
+  }
+
+  // 9. Hand Tools
+  if (
+    /\b(plier|pliers|wrench|spanner|screwdriver|claw hammer|machinist hammer|ball pein|rubber mallet|sledge hammer|hammer|socket set|deep socket|ratchet|chisel|hand saw|hack\s?saw|coping saw|pruning saw|utility knife|snap-off knife|box cutter|pipe cutter|bolt cutter|glass cutter|tile nipper|riveter|hand riveter|hand stapler|staple gun|caulking gun|grease gun|trowel|plastering float|file|rasp|clamp|f-clamp|c-clamp|g-clamp|bar clamp|bench vise|bench vice|gear puller|crimping|wire stripper|hex key|allen key|torx key|tin snip|aviation snip|axe|hatchet|crowbar|wrecking bar|pry bar|putty knife|scraper|punch|oil can)\b/i.test(
+      nameLower
+    )
+  ) {
+    return 'Hand Tools';
+  }
+
+  // 10. General Hardware & Tools (electrical extension sockets, locks, fasteners, painting consumables, etc.)
+  if (
+    /\b(extension socket|power strip|cable reel|padlock|door lock|lock|fastener|bracket|shelf bracket|screw|wall plug|anchor|hinge|bolt|nut|washer|hook|chain|rope|bungee|ratchet strap|tape|masking tape|duct tape|electrical tape|teflon|paint roller|paint brush|roller cover|adhesive|sealant|silicone|lubricant|wd-40|door closer)\b/i.test(
+      nameLower
+    )
+  ) {
+    return 'General Hardware & Tools';
+  }
+
+  // Fallback check against full text (including description) with the same safe priority
+  if (/\b(welding|welder|electrode|safety helmet|safety boot)\b/i.test(fullText)) return 'Welding & Safety';
+  if (/\b(concrete mixer|plate compactor|wheel\s?barrow|generator)\b/i.test(fullText)) return 'Construction Equipment';
+  if (/\b(cordless|angle grinder|rotary hammer|impact wrench|impact drill|circular saw|pressure washer|air compressor)\b/i.test(fullText)) return 'Power Tools & Cordless';
+  if (/\b(lawn mower|grass trimmer|water pump|sprayer|chainsaw)\b/i.test(fullText)) return 'Garden & Outdoor Tools';
+  if (/\b(flashlight|headlamp|floodlight|work light)\b/i.test(fullText)) return 'Lighting & Flashlights';
+  if (/\b(multimeter|laser distance|line laser|measuring tape)\b/i.test(fullText)) return 'Measuring & Layout Tools';
+  if (/\b(tool box|tool bag|ladder|organizer)\b/i.test(fullText)) return 'Storage & Jobsite Equipment';
+  if (/\b(pliers|wrench|spanner|screwdriver|socket set|hacksaw|hammer)\b/i.test(fullText)) return 'Hand Tools';
+  if (/\b(drill bit|cutting disc|saw blade|grinding disc|flap disc|sandpaper)\b/i.test(fullText)) return 'Accessories & Consumables';
 
   return 'General Hardware & Tools';
 }

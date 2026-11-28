@@ -38,16 +38,16 @@ async function isUserAdminInSupabase(
   if (identifier.id) {
     const { data: byId, error: idErr } = await adminClient
       .from('profiles')
-      .select('id, role, is_admin')
+      .select('*')
       .eq('id', identifier.id)
       .limit(1);
 
     if (!idErr && byId && byId.length > 0) {
-      const profile = byId[0];
+      const profile: any = byId[0];
       return {
         isAdmin: Boolean(profile.is_admin === true || profile.role === 'admin'),
         role: profile.role,
-        is_admin: Boolean(profile.is_admin),
+        is_admin: Boolean(profile.is_admin === true || profile.role === 'admin'),
       };
     }
   }
@@ -55,16 +55,16 @@ async function isUserAdminInSupabase(
   if (identifier.email) {
     const { data: byEmail, error: emailErr } = await adminClient
       .from('profiles')
-      .select('id, role, is_admin')
-      .eq('email', identifier.email.trim())
+      .select('*')
+      .ilike('email', identifier.email.trim())
       .limit(1);
 
     if (!emailErr && byEmail && byEmail.length > 0) {
-      const profile = byEmail[0];
+      const profile: any = byEmail[0];
       return {
         isAdmin: Boolean(profile.is_admin === true || profile.role === 'admin'),
         role: profile.role,
-        is_admin: Boolean(profile.is_admin),
+        is_admin: Boolean(profile.is_admin === true || profile.role === 'admin'),
       };
     }
   }
@@ -452,11 +452,24 @@ app.get('/api/admin/users', requireAdmin, async (_req, res) => {
   try {
     const { data: profiles, error: pErr } = await adminClient
       .from('profiles')
-      .select('id, full_name, email, phone, company_name, role, is_admin, is_wholesale_verified, created_at')
+      .select('*')
       .order('created_at', { ascending: false });
 
     if (pErr) throw pErr;
-    return res.json({ users: profiles || [] });
+
+    const sanitizedUsers = (profiles || []).map((p: any) => ({
+      id: p.id,
+      full_name: p.full_name,
+      email: p.email,
+      phone: p.phone,
+      company_name: p.company_name,
+      role: p.role,
+      is_admin: Boolean(p.is_admin === true || p.role === 'admin'),
+      is_wholesale_verified: Boolean(p.is_wholesale_verified),
+      created_at: p.created_at,
+    }));
+
+    return res.json({ users: sanitizedUsers });
   } catch (err: any) {
     return res.status(500).json({ error: err.message });
   }
@@ -828,6 +841,95 @@ app.post('/api/admin/product/delete', requireAdmin, async (req, res) => {
     invalidateSearchIndex();
 
     return res.json({ success: true, deletedCount: data?.length ?? 0 });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+async function resolveOrCreateCategoryId(adminClient: SupabaseClient, rawCategoryName: string): Promise<string | null> {
+  const catName = rawCategoryName.trim().slice(0, 80);
+  if (!catName) return null;
+
+  const { data: existingCats } = await adminClient
+    .from('categories')
+    .select('id, name')
+    .ilike('name', catName)
+    .limit(1);
+
+  if (existingCats && existingCats.length > 0) {
+    return existingCats[0].id;
+  }
+
+  const slug =
+    catName
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/(^-|-$)/g, '') || `cat-${Date.now()}`;
+
+  const { data: newCat, error } = await adminClient
+    .from('categories')
+    .upsert({ id: `cat-${slug}`, name: catName, slug, description: `${catName} products` }, { onConflict: 'slug' })
+    .select('id')
+    .single();
+
+  if (error) {
+    const { data: bySlug } = await adminClient.from('categories').select('id').eq('slug', slug).limit(1);
+    return bySlug?.[0]?.id || null;
+  }
+
+  return newCat?.id || null;
+}
+
+// Classify one or multiple products into a chosen category
+app.post('/api/admin/products/classify', requireAdmin, async (req, res) => {
+  const adminClient = getAdminSupabase();
+  if (!adminClient) {
+    return res.status(500).json({ error: 'Supabase service role client not configured' });
+  }
+
+  try {
+    const { productIds, category } = req.body || {};
+    if (!Array.isArray(productIds) || productIds.length === 0) {
+      return res.status(400).json({ error: 'At least one product ID is required' });
+    }
+    if (productIds.length > 500) {
+      return res.status(400).json({ error: 'Maximum 500 products per classify request' });
+    }
+    const cleanCategory = typeof category === 'string' ? category.trim().slice(0, 80) : '';
+    if (!cleanCategory || cleanCategory === 'All Categories') {
+      return res.status(400).json({ error: 'A valid target category is required' });
+    }
+
+    const cleanIds = productIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0);
+    if (cleanIds.length === 0) {
+      return res.status(400).json({ error: 'Valid product IDs are required' });
+    }
+
+    const categoryId = await resolveOrCreateCategoryId(adminClient, cleanCategory);
+    if (!categoryId) {
+      return res.status(500).json({ error: 'Failed to resolve target category in Supabase' });
+    }
+
+    const { data, error } = await adminClient
+      .from('products')
+      .update({
+        category_id: categoryId,
+        subcategory: cleanCategory,
+        updated_at: new Date().toISOString(),
+      })
+      .in('id', cleanIds)
+      .select('id');
+
+    if (error) throw error;
+
+    invalidateSearchIndex();
+
+    return res.json({
+      success: true,
+      updatedCount: data?.length ?? 0,
+      category: cleanCategory,
+      categoryId,
+    });
   } catch (err: any) {
     return res.status(500).json({ error: err.message });
   }

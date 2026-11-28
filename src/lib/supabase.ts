@@ -45,6 +45,9 @@ export async function getPaginatedProducts(options?: {
 
   if (isSupabaseConfigured && supabase) {
     try {
+      const hasCategoryFilter = Boolean(options?.category && options.category !== 'All Categories');
+      const categoryJoin = hasCategoryFilter ? 'categories!inner' : 'categories';
+
       let query = supabase
         .from('products')
         .select(`
@@ -71,7 +74,7 @@ export async function getPaginatedProducts(options?: {
           lead_time_days,
           weight_kg,
           is_popular,
-          categories (
+          ${categoryJoin} (
             name,
             slug
           )
@@ -81,8 +84,8 @@ export async function getPaginatedProducts(options?: {
         query = query.eq('is_published', true);
       }
 
-      if (options?.category && options.category !== 'All Categories') {
-        query = query.ilike('categories.name', `%${options.category}%`);
+      if (hasCategoryFilter && options?.category) {
+        query = query.ilike('categories.name', options.category.trim());
       }
 
       if (options?.brand && options.brand !== 'All') {
@@ -387,6 +390,9 @@ export async function getProducts(options?: {
 
   if (isSupabaseConfigured && supabase) {
     try {
+      const hasCategoryFilter = Boolean(options?.category && options.category !== 'All Categories');
+      const categoryJoin = hasCategoryFilter ? 'categories!inner' : 'categories';
+
       let query = supabase
         .from('products')
         .select(`
@@ -413,7 +419,7 @@ export async function getProducts(options?: {
           lead_time_days,
           weight_kg,
           is_popular,
-          categories (
+          ${categoryJoin} (
             name,
             slug
           )
@@ -422,9 +428,8 @@ export async function getProducts(options?: {
         .order('sl_no', { ascending: true })
         .range(offset, offset + limit - 1);
 
-      if (options?.category && options.category !== 'All Categories') {
-        // Find category
-        query = query.ilike('categories.name', `%${options.category}%`);
+      if (hasCategoryFilter && options?.category) {
+        query = query.ilike('categories.name', options.category.trim());
       }
 
       if (options?.search) {
@@ -661,12 +666,24 @@ export async function signUpUser(
 export async function verifyAdminAccess(userEmailOrId?: string): Promise<{ isAdmin: boolean; error?: string }> {
   let accessToken: string | undefined;
   let sessionUserId: string | undefined;
+  let sessionUserEmail: string | undefined;
 
   if (isSupabaseConfigured && supabase) {
-    const { data: { session } } = await supabase.auth.getSession();
+    let { data: { session } } = await supabase.auth.getSession();
+
+    // Refresh token proactively if missing or about to expire within 60 seconds
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (session?.expires_at && session.expires_at - nowSec < 60) {
+      const refreshed = await supabase.auth.refreshSession().catch(() => null);
+      if (refreshed?.data?.session) {
+        session = refreshed.data.session;
+      }
+    }
+
     if (session?.access_token) {
       accessToken = session.access_token;
       sessionUserId = session.user?.id;
+      sessionUserEmail = session.user?.email;
     }
     if (!userEmailOrId && session?.user) {
       userEmailOrId = session.user.id;
@@ -678,43 +695,75 @@ export async function verifyAdminAccess(userEmailOrId?: string): Promise<{ isAdm
   }
 
   // 1. Verify via secure server endpoint using verified Supabase session token
+  const callServerVerify = async (token: string) => {
+    const res = await fetch('/api/admin/verify', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({}),
+    });
+    const contentType = res.headers.get('content-type') || '';
+    if (contentType.includes('application/json')) {
+      const text = await res.text();
+      if (text) {
+        return { status: res.status, ok: res.ok, data: JSON.parse(text) };
+      }
+    }
+    return { status: res.status, ok: res.ok, data: null };
+  };
+
   if (accessToken) {
     try {
-      const res = await fetch('/api/admin/verify', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${accessToken}`,
-        },
-        body: JSON.stringify({}),
-      });
-      const contentType = res.headers.get('content-type') || '';
-      if (res.ok && contentType.includes('application/json')) {
-        const text = await res.text();
-        if (text) {
-          const data = JSON.parse(text);
-          return { isAdmin: Boolean(data.isAdmin), error: data.error };
+      let result = await callServerVerify(accessToken);
+
+      // If token expired between checks, refresh once and retry
+      if (result.status === 401 && supabase) {
+        const refreshed = await supabase.auth.refreshSession().catch(() => null);
+        const newToken = refreshed?.data?.session?.access_token;
+        if (newToken) {
+          accessToken = newToken;
+          result = await callServerVerify(newToken);
         }
+      }
+
+      if (result.ok && result.data) {
+        return { isAdmin: Boolean(result.data.isAdmin), error: result.data.error };
       }
     } catch (err) {
       console.warn('Server verify fallback:', err);
     }
   }
 
-  // 2. Direct client query fallback
-  const lookupKey = sessionUserId || userEmailOrId;
-  if (isSupabaseConfigured && supabase && lookupKey) {
+  // 2. Direct client query fallback (uses select('*') so optional is_admin column never causes a SQL column error)
+  const lookupId = sessionUserId || (userEmailOrId && !userEmailOrId.includes('@') ? userEmailOrId : undefined);
+  const lookupEmail = sessionUserEmail || (userEmailOrId && userEmailOrId.includes('@') ? userEmailOrId : undefined);
+
+  if (isSupabaseConfigured && supabase && (lookupId || lookupEmail)) {
     try {
-      let query = supabase.from('profiles').select('id, role, is_admin');
-      if (lookupKey.includes('@')) {
-        query = query.eq('email', lookupKey.trim());
-      } else {
-        query = query.eq('id', lookupKey);
+      if (lookupId) {
+        const { data, error } = await supabase
+          .from('profiles')
+          .select('*')
+          .eq('id', lookupId)
+          .limit(1);
+        if (!error && data && data.length > 0) {
+          const row: any = data[0];
+          return { isAdmin: Boolean(row.is_admin === true || row.role === 'admin') };
+        }
       }
-      const { data, error } = await query.single();
-      if (!error && data) {
-        const isAdm = Boolean(data.is_admin === true || data.role === 'admin');
-        return { isAdmin: isAdm };
+
+      if (lookupEmail) {
+        const { data, error } = await supabase
+          .from('profiles')
+          .select('*')
+          .ilike('email', lookupEmail.trim())
+          .limit(1);
+        if (!error && data && data.length > 0) {
+          const row: any = data[0];
+          return { isAdmin: Boolean(row.is_admin === true || row.role === 'admin') };
+        }
       }
     } catch (e) {
       console.warn('Direct Supabase verify fallback:', e);

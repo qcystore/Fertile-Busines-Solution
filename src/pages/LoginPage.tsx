@@ -83,7 +83,10 @@ export const LoginPage: React.FC = () => {
                            email.toLowerCase().includes('build') ||
                            email.toLowerCase().includes('b2b');
 
-      const userRole = res.profile?.role || res.user?.user_metadata?.role || (isContractor ? 'contractor' : 'retail');
+      const userRole =
+        res.profile?.is_admin === true || res.profile?.role === 'admin'
+          ? 'admin'
+          : res.profile?.role || res.user?.user_metadata?.role || (isContractor ? 'contractor' : 'retail');
 
       login({
         id: res.user?.id || 'usr_' + Date.now(),

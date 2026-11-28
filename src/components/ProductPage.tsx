@@ -26,6 +26,63 @@ import {
   Package
 } from 'lucide-react';
 
+interface ParsedDescription {
+  paragraphs: string[];
+  specPairs: { label: string; value: string }[];
+  bullets: string[];
+}
+
+function parseProductDescription(rawText?: string): ParsedDescription {
+  if (!rawText || !rawText.trim()) {
+    return { paragraphs: [], specPairs: [], bullets: [] };
+  }
+
+  // First split by real newlines
+  let rawLines = rawText
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .map((line) => line.replace(/^[•●▪︎\-–—*]+\s*/, '').trim())
+    .filter(Boolean);
+
+  // If everything arrived clumped on a single line, split on explicit delimiters (•, |, ;)
+  if (rawLines.length === 1) {
+    const single = rawLines[0];
+    if (/[•|;]/.test(single)) {
+      rawLines = single
+        .split(/\s*[•|;]\s*/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+    }
+  }
+
+  const paragraphs: string[] = [];
+  const specPairs: { label: string; value: string }[] = [];
+  const bullets: string[] = [];
+
+  for (const line of rawLines) {
+    // Detect clean "Label: Value" spec lines (ignoring URLs like https://)
+    const colonIdx = line.indexOf(':');
+    const isUrl = /https?:\/\//i.test(line);
+    if (!isUrl && colonIdx > 1 && colonIdx <= 38) {
+      const label = line.slice(0, colonIdx).trim();
+      const value = line.slice(colonIdx + 1).trim();
+      // Only treat as a spec pair if the label doesn't contain sentence punctuation
+      if (label && value && !/[.!?]/.test(label)) {
+        specPairs.push({ label, value });
+        continue;
+      }
+    }
+
+    if (rawLines.length > 1 && line.length <= 130) {
+      bullets.push(line);
+    } else {
+      paragraphs.push(line);
+    }
+  }
+
+  return { paragraphs, specPairs, bullets };
+}
+
 export const ProductPage: React.FC = () => {
   const { 
     selectedProduct, 
@@ -248,9 +305,47 @@ export const ProductPage: React.FC = () => {
               {product.name}
             </h1>
 
-            <p className="text-sm text-slate-600 leading-relaxed max-w-xl">
-              {product.fullDescription || product.shortDescription}
-            </p>
+            {(() => {
+              const parsed = parseProductDescription(product.fullDescription || product.shortDescription);
+              const hasStructured = parsed.paragraphs.length > 0 || parsed.specPairs.length > 0 || parsed.bullets.length > 0;
+              if (!hasStructured) return null;
+
+              return (
+                <div className="space-y-3 pt-1 max-w-xl">
+                  {parsed.paragraphs.length > 0 && (
+                    <div className="space-y-2 text-sm text-slate-600 leading-relaxed">
+                      {parsed.paragraphs.map((para, idx) => (
+                        <p key={idx} className="whitespace-pre-line">
+                          {para}
+                        </p>
+                      ))}
+                    </div>
+                  )}
+
+                  {parsed.specPairs.length > 0 && (
+                    <div className="bg-slate-50/90 border border-slate-200/80 rounded-xl p-3.5 grid grid-cols-1 sm:grid-cols-2 gap-x-5 gap-y-2 text-xs">
+                      {parsed.specPairs.map((pair, idx) => (
+                        <div key={idx} className="flex flex-col border-b border-slate-200/60 pb-1.5 last:border-b-0 sm:last:border-b">
+                          <span className="text-[11px] font-medium text-slate-500">{pair.label}</span>
+                          <span className="font-bold text-slate-900 mt-0.5">{pair.value}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {parsed.bullets.length > 0 && (
+                    <ul className="space-y-1.5 text-xs sm:text-sm text-slate-700">
+                      {parsed.bullets.map((item, idx) => (
+                        <li key={idx} className="flex items-start gap-2 leading-snug">
+                          <Check className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5 stroke-[2.5]" />
+                          <span>{item}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              );
+            })()}
           </div>
 
           {/* PRICING & QUOTE MODULE - De-carded into open functional sections */}
@@ -532,20 +627,33 @@ export const ProductPage: React.FC = () => {
                     <span className="text-slate-500 block text-xs">Model Reference SKU</span>
                     <span className="font-bold text-slate-900 mt-0.5 block">{product.sku}</span>
                   </div>
-                  <div className="border-b border-slate-100 pb-2">
-                    <span className="text-slate-500 block text-xs">Power / Voltage Rating</span>
-                    <span className="font-bold text-slate-900 mt-0.5 block">
-                      {product.specs?.find(s => s.label.toLowerCase().includes('power') || s.label.toLowerCase().includes('voltage'))?.value || '220V Commercial'}
-                    </span>
-                  </div>
+                  {(product.specs || [])
+                    .filter((s) => {
+                      const lbl = (s.label || '').toLowerCase().trim();
+                      return (
+                        lbl &&
+                        s.value &&
+                        lbl !== 'model sku' &&
+                        lbl !== 'model' &&
+                        lbl !== 'sku' &&
+                        lbl !== 'brand' &&
+                        lbl !== 'category'
+                      );
+                    })
+                    .map((spec, idx) => (
+                      <div key={idx} className="border-b border-slate-100 pb-2">
+                        <span className="text-slate-500 block text-xs">{spec.label}</span>
+                        <span className="font-bold text-slate-900 mt-0.5 block">{spec.value}</span>
+                      </div>
+                    ))}
                   <div className="border-b border-slate-100 pb-2">
                     <span className="text-slate-500 block text-xs">Commercial Warranty</span>
-                    <span className="font-bold text-emerald-700 mt-0.5 block">{product.warranty || '2 Years Commercial Fleet'}</span>
+                    <span className="font-bold text-emerald-700 mt-0.5 block">{product.warranty || '1-Year Commercial Warranty'}</span>
                   </div>
                   <div className="border-b border-slate-100 pb-2">
                     <span className="text-slate-500 block text-xs">Standard & Compliance</span>
                     <span className="font-bold text-slate-900 mt-0.5 block">
-                      {product.certifications?.[0] || 'ISO 9001 / CE Certified'}
+                      {product.certifications?.join(' / ') || 'ISO 9001 / CE Certified'}
                     </span>
                   </div>
                   <div className="border-b border-slate-100 pb-2">
