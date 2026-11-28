@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useQuote } from '../context/QuoteContext';
 import { Product } from '../types';
-import { ProductImage } from './ProductImage';
+import { ProductImage, getPrimaryCachedImageUrl } from './ProductImage';
+import { preloadImageUrl } from '../lib/imageCache';
 import { 
   ArrowLeft, 
   ShieldCheck, 
@@ -116,13 +117,18 @@ export const ProductPage: React.FC = () => {
 
   const activeImage = allImages[activeImageIndex] || product?.image || '';
 
-  // Reset image index when product changes
+  // Reset image index when product changes & quietly preload gallery angles into cache
   useEffect(() => {
     setActiveImageIndex(0);
-  }, [product.id]);
+    allImages.slice(1, 6).forEach((imgUrl) => {
+      const target = getPrimaryCachedImageUrl(imgUrl);
+      if (target) preloadImageUrl(target);
+    });
+  }, [product?.id, allImages]);
 
   // Initialize quantity based on mode and MOQ
   useEffect(() => {
+    if (!product) return;
     if (isApprovedWholesaler) {
       setQuantity(Math.max(product.wholesaleMoq, 1));
     } else {
@@ -132,8 +138,8 @@ export const ProductPage: React.FC = () => {
   }, [product, isApprovedWholesaler]);
 
   // Determine current unit price based on user tier & volume tiers
-  let currentUnitPrice = product.retailPrice;
-  if (isApprovedWholesaler) {
+  let currentUnitPrice = product?.retailPrice ?? 0;
+  if (product && isApprovedWholesaler) {
     currentUnitPrice = product.wholesalePrice;
     if (product.wholesaleTiers && Array.isArray(product.wholesaleTiers)) {
       for (const tier of product.wholesaleTiers) {
@@ -144,7 +150,7 @@ export const ProductPage: React.FC = () => {
     }
   }
 
-  const isMoqMet = !isApprovedWholesaler || quantity >= product.wholesaleMoq;
+  const isMoqMet = !product || !isApprovedWholesaler || quantity >= product.wholesaleMoq;
   const lineTotal = currentUnitPrice * quantity;
 
   const handleAdd = () => {
@@ -227,6 +233,7 @@ export const ProductPage: React.FC = () => {
               alt={`${product.name} - View ${activeImageIndex + 1}`}
               category={product.category}
               brand={product.brand}
+              priority={true}
               className="w-full h-full object-contain"
               containerClassName="w-full h-full relative flex items-center justify-center bg-slate-100 overflow-hidden"
             />
@@ -270,6 +277,7 @@ export const ProductPage: React.FC = () => {
                       alt={`${product.sku} angle ${idx + 1}`}
                       category={product.category}
                       brand={product.brand}
+                      blurBackground={false}
                       className="w-full h-full object-contain"
                       containerClassName="w-full h-full relative flex items-center justify-center bg-slate-100 overflow-hidden"
                     />

@@ -1,13 +1,14 @@
-import React, { useState, useEffect } from 'react';
-import { 
-  Zap, 
-  Droplets, 
-  Waves, 
-  Wind, 
-  Gauge, 
-  ShieldCheck, 
-  Package
+import React, { useState, useEffect, useRef, useMemo } from 'react';
+import {
+  Zap,
+  Droplets,
+  Waves,
+  Wind,
+  Gauge,
+  Package,
 } from 'lucide-react';
+import { getEdgeCachedImageUrl, getOptimizedCloudinaryUrl } from '../lib/cloudinary';
+import { isImageLoadedInMemory, markImageLoaded } from '../lib/imageCache';
 
 interface ProductImageProps {
   src: string;
@@ -31,21 +32,57 @@ const FALLBACK_CATEGORY_ICONS: Record<string, React.ReactNode> = {
   'Air Compressors & Pneumatics': <Wind className="w-12 h-12 text-amber-600/80 stroke-[1.5]" />,
 };
 
-// Generates WebP srcset for Unsplash images
-function generateWebpSrcSet(srcUrl: string): { src: string; srcSet?: string } {
-  if (!srcUrl || !srcUrl.includes('images.unsplash.com')) {
-    return { src: srcUrl };
+/**
+ * Builds an ordered list of candidate URLs for resilient, multi-layer cached delivery:
+ * 1. Vercel Edge CDN + Service Worker cached proxy (/api/img) for our Cloudinary cloud
+ * 2. Direct canonical optimized Cloudinary / WebP Unsplash URL
+ * 3. Original raw src URL (ultimate safety fallback)
+ */
+export function buildCachedImageCandidates(srcUrl: string): { src: string; srcSet?: string }[] {
+  if (!srcUrl || typeof srcUrl !== 'string') return [];
+  const trimmed = srcUrl.trim();
+  if (!trimmed) return [];
+
+  const candidates: { src: string; srcSet?: string }[] = [];
+  const seen = new Set<string>();
+  const pushUnique = (entry: { src: string; srcSet?: string }) => {
+    if (entry.src && !seen.has(entry.src)) {
+      seen.add(entry.src);
+      candidates.push(entry);
+    }
+  };
+
+  if (trimmed.includes('res.cloudinary.com')) {
+    const edgeUrl = getEdgeCachedImageUrl(trimmed);
+    if (edgeUrl) pushUnique({ src: edgeUrl });
+
+    const optimized = getOptimizedCloudinaryUrl(trimmed);
+    pushUnique({ src: optimized });
+    pushUnique({ src: trimmed });
+    return candidates;
   }
 
-  const baseUrl = srcUrl.split('?')[0];
-  const src = `${baseUrl}?auto=format&fit=crop&w=800&q=80&fm=webp`;
-  const srcSet = [
-    `${baseUrl}?auto=format&fit=crop&w=400&q=80&fm=webp 400w`,
-    `${baseUrl}?auto=format&fit=crop&w=800&q=80&fm=webp 800w`,
-    `${baseUrl}?auto=format&fit=crop&w=1200&q=80&fm=webp 1200w`,
-  ].join(', ');
+  if (trimmed.includes('images.unsplash.com')) {
+    const baseUrl = trimmed.split('?')[0];
+    pushUnique({
+      src: `${baseUrl}?auto=format&fit=crop&w=800&q=80&fm=webp`,
+      srcSet: [
+        `${baseUrl}?auto=format&fit=crop&w=400&q=80&fm=webp 400w`,
+        `${baseUrl}?auto=format&fit=crop&w=800&q=80&fm=webp 800w`,
+        `${baseUrl}?auto=format&fit=crop&w=1200&q=80&fm=webp 1200w`,
+      ].join(', '),
+    });
+    pushUnique({ src: trimmed });
+    return candidates;
+  }
 
-  return { src, srcSet };
+  pushUnique({ src: trimmed });
+  return candidates;
+}
+
+export function getPrimaryCachedImageUrl(srcUrl: string): string {
+  const candidates = buildCachedImageCandidates(srcUrl);
+  return candidates[0]?.src || '';
 }
 
 export const ProductImage: React.FC<ProductImageProps> = ({
@@ -61,17 +98,35 @@ export const ProductImage: React.FC<ProductImageProps> = ({
   sizes = '(max-width: 640px) 100vw, (max-width: 1024px) 50vw, 400px',
   blurBackground = true,
 }) => {
-  const [hasError, setHasError] = useState(false);
-  const [isLoaded, setIsLoaded] = useState(false);
+  const candidates = useMemo(() => buildCachedImageCandidates(src), [src]);
+  const [candidateIndex, setCandidateIndex] = useState(0);
+  const [loadedUrl, setLoadedUrl] = useState<string>('');
+  const imgRef = useRef<HTMLImageElement | null>(null);
 
+  // Reset fallback chain whenever the source prop changes
   useEffect(() => {
-    setHasError(false);
-    setIsLoaded(false);
+    setCandidateIndex(0);
   }, [src]);
 
+  const currentCandidate = candidates[candidateIndex];
+  const effectiveSrc = currentCandidate?.src || '';
+  const srcSet = currentCandidate?.srcSet;
+
+  // Detect already-cached browser images synchronously after mount/update so onLoad is never missed
+  useEffect(() => {
+    const imgEl = imgRef.current;
+    if (effectiveSrc && imgEl && imgEl.complete && imgEl.naturalWidth > 0) {
+      markImageLoaded(effectiveSrc);
+      setLoadedUrl(effectiveSrc);
+    }
+  }, [effectiveSrc]);
+
+  const isLoaded = Boolean(
+    effectiveSrc && (loadedUrl === effectiveSrc || isImageLoadedInMemory(effectiveSrc))
+  );
   const icon = FALLBACK_CATEGORY_ICONS[category] || <Package className="w-12 h-12 text-amber-500/80 stroke-[1.5]" />;
 
-  if (hasError || !src) {
+  if (!effectiveSrc) {
     return (
       <div className={containerClassName}>
         {/* Subtle grid pattern background */}
@@ -93,13 +148,21 @@ export const ProductImage: React.FC<ProductImageProps> = ({
     );
   }
 
-  const { src: optimizedSrc, srcSet } = generateWebpSrcSet(src);
+  const handleImageLoad = () => {
+    markImageLoaded(effectiveSrc);
+    setLoadedUrl(effectiveSrc);
+  };
+
+  const handleImageError = () => {
+    // Advance cleanly through fallback chain: Edge Proxy -> Direct Optimized Cloudinary -> Raw URL -> Icon
+    setCandidateIndex((prev) => prev + 1);
+  };
 
   return (
     <div className={containerClassName}>
-      {/* Real UI Shimmer Skeleton */}
+      {/* Shimmer Skeleton while image is actually still downloading */}
       {!isLoaded && !priority && (
-        <div className="absolute inset-0 z-[2] bg-gradient-to-br from-slate-100 via-slate-200/90 to-slate-100 overflow-hidden flex items-center justify-center">
+        <div className="absolute inset-0 z-[2] bg-gradient-to-br from-slate-100 via-slate-200/90 to-slate-100 overflow-hidden flex items-center justify-center pointer-events-none">
           <div className="absolute inset-0 bg-gradient-to-r from-transparent via-white/50 to-transparent -translate-x-full animate-[shimmer_1.5s_infinite]" />
           <div className="w-12 h-12 rounded-xl bg-slate-200/80 flex items-center justify-center opacity-40">
             {icon}
@@ -107,19 +170,16 @@ export const ProductImage: React.FC<ProductImageProps> = ({
         </div>
       )}
 
-      {/* Soft Blurred Image Backdrop (fills empty letterbox margins cleanly without cropping the product) */}
-      {blurBackground && (
+      {/* Soft Blurred Image Backdrop: mounts only after foreground is cached so it reads from RAM/disk with zero extra network load */}
+      {blurBackground && (isLoaded || priority) && (
         <>
           <img
-            src={optimizedSrc}
+            src={effectiveSrc}
             alt=""
             aria-hidden="true"
             referrerPolicy="no-referrer"
-            loading={priority ? 'eager' : 'lazy'}
             decoding="async"
-            className={`absolute inset-0 w-full h-full object-cover scale-125 blur-xl brightness-95 pointer-events-none select-none transition-opacity duration-300 ${
-              isLoaded || priority ? 'opacity-65' : 'opacity-0'
-            }`}
+            className="absolute inset-0 w-full h-full object-cover scale-125 blur-xl brightness-95 pointer-events-none select-none opacity-65"
           />
           <div
             className="absolute inset-0 bg-white/25 pointer-events-none"
@@ -130,9 +190,10 @@ export const ProductImage: React.FC<ProductImageProps> = ({
 
       {/* Crisp Unzoomed Foreground Product Image */}
       <img
-        src={optimizedSrc}
+        ref={imgRef}
+        src={effectiveSrc}
         srcSet={srcSet}
-        sizes={sizes}
+        sizes={srcSet ? sizes : undefined}
         width={width}
         height={height}
         alt={alt}
@@ -140,9 +201,9 @@ export const ProductImage: React.FC<ProductImageProps> = ({
         loading={priority ? 'eager' : 'lazy'}
         decoding="async"
         fetchPriority={priority ? 'high' : 'auto'}
-        onLoad={() => setIsLoaded(true)}
-        onError={() => setHasError(true)}
-        className={`relative z-[1] ${className} ${isLoaded || priority ? 'opacity-100' : 'opacity-0'} transition-opacity duration-300`}
+        onLoad={handleImageLoad}
+        onError={handleImageError}
+        className={`relative z-[1] ${className} ${isLoaded || priority ? 'opacity-100' : 'opacity-0'} transition-opacity duration-200`}
       />
     </div>
   );

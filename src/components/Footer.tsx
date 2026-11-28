@@ -110,14 +110,14 @@ export const Footer: React.FC = () => {
               </div>
               <div className="flex items-center space-x-2">
                 <Phone className="w-4 h-4 text-amber-500 shrink-0" />
-                <a href="tel:0543396687" className="hover:text-amber-400 transition-colors">
-                  0543396687
+                <a href="tel:0591777898" className="hover:text-amber-400 transition-colors">
+                  0591777898
                 </a>
               </div>
               <div className="flex items-center space-x-2">
                 <MessageCircle className="w-4 h-4 text-emerald-500 shrink-0" />
                 <a
-                  href="https://wa.me/233543396687"
+                  href="https://wa.me/233591777898"
                   target="_blank"
                   rel="noopener noreferrer"
                   className="text-emerald-400 hover:text-emerald-300 font-medium transition-colors underline underline-offset-2"

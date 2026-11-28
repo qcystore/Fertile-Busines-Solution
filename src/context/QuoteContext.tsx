@@ -2,7 +2,13 @@ import React, { createContext, useContext, useState, useEffect, useCallback } fr
 import { Product, QuoteItem, QuoteRequest, UserMode, WholesaleApplication, UserProfile } from '../types';
 import { ROUTES, getProductPath, getAllProductsPath } from '../routes';
 import { parsePath, getViewPath } from '../router/AppRouter';
-import { supabase, submitQuoteRequestToSupabase, submitWholesaleApplicationToSupabase, getProducts } from '../lib/supabase';
+import {
+  supabase,
+  submitQuoteRequestToSupabase,
+  submitWholesaleApplicationToSupabase,
+  getPaginatedProducts,
+  getProductById,
+} from '../lib/supabase';
 
 interface QuoteContextType {
   products: Product[];
@@ -150,8 +156,10 @@ export const QuoteProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const refreshProducts = useCallback(async () => {
     setIsProductsLoading(true);
     try {
-      const data = await getProducts();
-      setProducts(data);
+      // Reuse the exact same page-1 (24-item) Edge-cached catalog slice as ProductCatalog
+      // instead of firing a separate uncached 50-row Supabase query on every page load
+      const res = await getPaginatedProducts({ page: 1, limit: 24, sortBy: 'featured' });
+      setProducts(res.data);
     } catch (e) {
       console.warn('Failed to load products from database:', e);
       setProducts([]);
@@ -291,27 +299,6 @@ export const QuoteProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const totalItemsCount = quoteItems.reduce((acc, item) => acc + item.quantity, 0);
   const estimatedTotal = quoteItems.reduce((acc, item) => acc + item.unitPrice * item.quantity, 0);
 
-  // Ensure any lingering demo or non-catalog items in the cart are cleaned
-  useEffect(() => {
-    if (!isProductsLoading) {
-      setQuoteItems(prev => {
-        if (prev.length === 0) return prev;
-        if (products.length === 0) {
-          localStorage.removeItem('fbs_quote_items');
-          return [];
-        }
-        const valid = prev.filter(item => 
-          item?.product?.id && products.some(p => p.id === item.product.id || (p.sku && item.product.sku && p.sku.toLowerCase() === item.product.sku.toLowerCase()))
-        );
-        if (valid.length !== prev.length) {
-          localStorage.setItem('fbs_quote_items', JSON.stringify(valid));
-          return valid;
-        }
-        return prev;
-      });
-    }
-  }, [products, isProductsLoading]);
-
   // Views & URL Paths
   const initialRoute = typeof window !== 'undefined' ? parsePath(window.location.pathname, window.location.search) : { view: 'catalog', path: '/', params: {}, searchParams: new URLSearchParams() };
   
@@ -325,6 +312,27 @@ export const QuoteProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [isCartOpen, setIsCartOpen] = useState(false);
   const [isAuthOpen, setIsAuthOpen] = useState(false);
 
+  // Hydrate direct /product/:id deep links (even for products beyond page 1)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const matched = parsePath(window.location.pathname, window.location.search);
+    if (matched.view === 'product' && matched.params.id && !selectedProduct) {
+      const targetId = matched.params.id;
+      const localMatch = products.find(
+        (p) => p.id === targetId || p.sku.toLowerCase() === targetId.toLowerCase()
+      );
+      if (localMatch) {
+        setSelectedProduct(localMatch);
+      } else {
+        getProductById(targetId)
+          .then((fetched) => {
+            if (fetched) setSelectedProduct(fetched);
+          })
+          .catch(() => {});
+      }
+    }
+  }, [products, selectedProduct]);
+
   // Sync internal state with browser URL
   const syncRouteState = useCallback((pathname: string, search: string) => {
     const matched = parsePath(pathname, search);
@@ -332,9 +340,16 @@ export const QuoteProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setCurrentPath(matched.path);
 
     if (matched.params.id) {
-      const found = products.find(p => p.id === matched.params.id || p.sku.toLowerCase() === matched.params.id.toLowerCase());
+      const targetId = matched.params.id;
+      const found = products.find(p => p.id === targetId || p.sku.toLowerCase() === targetId.toLowerCase());
       if (found) {
         setSelectedProduct(found);
+      } else {
+        getProductById(targetId)
+          .then((fetched) => {
+            if (fetched) setSelectedProduct(fetched);
+          })
+          .catch(() => {});
       }
     } else if (matched.view !== 'product') {
       setSelectedProduct(null);

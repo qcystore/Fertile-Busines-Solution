@@ -3,7 +3,8 @@ import { Product } from '../types';
 import { useQuote } from '../context/QuoteContext';
 import { Plus, Check, Shield, FileText, Info, Building2, ChevronRight, PackageCheck } from 'lucide-react';
 import { motion } from 'motion/react';
-import { ProductImage } from './ProductImage';
+import { ProductImage, getPrimaryCachedImageUrl } from './ProductImage';
+import { preloadImageUrl } from '../lib/imageCache';
 
 interface ProductCardProps {
   product: Product;
@@ -36,10 +37,19 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, index = 0 }) 
 
   const bestWholesaleTier = product.wholesaleTiers[product.wholesaleTiers.length - 1];
 
+  const handleWarmImages = () => {
+    if (product.image) preloadImageUrl(getPrimaryCachedImageUrl(product.image));
+    if (product.galleryImages?.[0]) {
+      preloadImageUrl(getPrimaryCachedImageUrl(product.galleryImages[0]));
+    }
+  };
+
   return (
     <motion.div 
       id={`product-card-${product.id}`}
       onClick={() => openProductDetail(product)}
+      onMouseEnter={handleWarmImages}
+      onTouchStart={handleWarmImages}
       initial={{ opacity: 0, y: 10 }}
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.3, delay: index * 0.05 }}

@@ -26,9 +26,50 @@ export interface PaginatedResult<T> {
   totalPages: number;
 }
 
+const CLIENT_CATALOG_CACHE_TTL_MS = 2 * 60 * 1000; // 2 minutes
+const CLIENT_META_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
+const clientCatalogCache = new Map<string, { timestamp: number; result: PaginatedResult<Product> }>();
+const inFlightCatalogRequests = new Map<string, Promise<PaginatedResult<Product> | null>>();
+const clientProductByIdCache = new Map<string, { timestamp: number; product: Product }>();
+let clientMetaCache: { timestamp: number; totalCount: number; brands: string[] } | null = null;
+let clientMetaPromise: Promise<{ totalCount: number; brands: string[] } | null> | null = null;
+
+async function fetchCatalogMetaCached(): Promise<{ totalCount: number; brands: string[] } | null> {
+  if (clientMetaCache && Date.now() - clientMetaCache.timestamp < CLIENT_META_CACHE_TTL_MS) {
+    return { totalCount: clientMetaCache.totalCount, brands: clientMetaCache.brands };
+  }
+  if (clientMetaPromise) return clientMetaPromise;
+
+  clientMetaPromise = (async () => {
+    try {
+      const res = await fetch('/api/products/meta');
+      const contentType = res.headers.get('content-type') || '';
+      if (res.ok && contentType.includes('application/json')) {
+        const data = await res.json();
+        if (typeof data.totalCount === 'number' && Array.isArray(data.brands)) {
+          clientMetaCache = {
+            timestamp: Date.now(),
+            totalCount: data.totalCount,
+            brands: data.brands.length > 0 ? data.brands : ['All'],
+          };
+          return { totalCount: clientMetaCache.totalCount, brands: clientMetaCache.brands };
+        }
+      }
+    } catch {
+      // Fall back to direct Supabase below
+    }
+    return null;
+  })().finally(() => {
+    clientMetaPromise = null;
+  });
+
+  return clientMetaPromise;
+}
+
 /**
  * Server-side paginated product query with exact count, filters, and sorting.
- * Ensures that even with 4,000+ products, only the requested slice (e.g. 24 items) is fetched.
+ * Public storefront reads flow through Client Cache -> Vercel Edge CDN (/api/products/catalog) -> Supabase
+ * to protect Supabase Free Tier egress limits. Admin queries (includeUnpublished: true) read live.
  */
 export async function getPaginatedProducts(options?: {
   category?: string;
@@ -42,6 +83,75 @@ export async function getPaginatedProducts(options?: {
   const page = Math.max(1, options?.page ?? 1);
   const limit = Math.max(1, options?.limit ?? 24);
   const offset = (page - 1) * limit;
+
+  // Public storefront fast path: client cache + Vercel Edge CDN
+  if (!options?.includeUnpublished) {
+    const cacheKey = JSON.stringify({
+      category: options?.category || 'All Categories',
+      brand: options?.brand || 'All',
+      search: (options?.search || '').trim().toLowerCase(),
+      sortBy: options?.sortBy || 'featured',
+      page,
+      limit,
+    });
+
+    const cached = clientCatalogCache.get(cacheKey);
+    if (cached && Date.now() - cached.timestamp < CLIENT_CATALOG_CACHE_TTL_MS) {
+      return cached.result;
+    }
+
+    const existingInFlight = inFlightCatalogRequests.get(cacheKey);
+    if (existingInFlight) {
+      const sharedResult = await existingInFlight;
+      if (sharedResult) return sharedResult;
+    }
+
+    const requestPromise = (async (): Promise<PaginatedResult<Product> | null> => {
+      try {
+        const params = new URLSearchParams();
+        if (options?.category && options.category !== 'All Categories') params.set('category', options.category);
+        if (options?.brand && options.brand !== 'All') params.set('brand', options.brand);
+        if (options?.search && options.search.trim()) params.set('search', options.search.trim());
+        if (options?.sortBy) params.set('sortBy', options.sortBy);
+        params.set('page', String(page));
+        params.set('limit', String(limit));
+
+        const res = await fetch(`/api/products/catalog?${params.toString()}`);
+        const contentType = res.headers.get('content-type') || '';
+        if (res.ok && contentType.includes('application/json')) {
+          const json = await res.json();
+          if (Array.isArray(json.data)) {
+            const result: PaginatedResult<Product> = {
+              data: json.data,
+              total: Number(json.total) || json.data.length,
+              page: Number(json.page) || page,
+              limit: Number(json.limit) || limit,
+              totalPages: Math.max(1, Number(json.totalPages) || 1),
+            };
+            if (clientCatalogCache.size >= 40) {
+              const oldestKey = clientCatalogCache.keys().next().value;
+              if (oldestKey) clientCatalogCache.delete(oldestKey);
+            }
+            clientCatalogCache.set(cacheKey, { timestamp: Date.now(), result });
+            // Warm single-product cache for instant ProductPage clicks
+            for (const p of result.data) {
+              if (p?.id) clientProductByIdCache.set(p.id, { timestamp: Date.now(), product: p });
+            }
+            return result;
+          }
+        }
+      } catch {
+        // Seamless fallback to direct Supabase query below
+      }
+      return null;
+    })().finally(() => {
+      inFlightCatalogRequests.delete(cacheKey);
+    });
+
+    inFlightCatalogRequests.set(cacheKey, requestPromise);
+    const apiResult = await requestPromise;
+    if (apiResult) return apiResult;
+  }
 
   if (isSupabaseConfigured && supabase) {
     try {
@@ -193,6 +303,9 @@ const clientSearchCache = new Map<string, { timestamp: number; results: CachedSe
 
 export function clearClientSearchCache() {
   clientSearchCache.clear();
+  clientCatalogCache.clear();
+  clientProductByIdCache.clear();
+  clientMetaCache = null;
 }
 
 /**
@@ -255,10 +368,31 @@ export async function searchProductsCached(
 }
 
 /**
- * Fetch a single full product record by primary key ID (indexed O(1) lookup).
+ * Fetch a single full product record by primary key ID or SKU (client cache -> Edge CDN -> Supabase).
  */
 export async function getProductById(id: string): Promise<Product | null> {
-  if (!id || !isSupabaseConfigured || !supabase) return null;
+  if (!id) return null;
+
+  const cached = clientProductByIdCache.get(id);
+  if (cached && Date.now() - cached.timestamp < CLIENT_CATALOG_CACHE_TTL_MS) {
+    return cached.product;
+  }
+
+  try {
+    const res = await fetch(`/api/products/item/${encodeURIComponent(id)}`);
+    const contentType = res.headers.get('content-type') || '';
+    if (res.ok && contentType.includes('application/json')) {
+      const data = await res.json();
+      if (data.product) {
+        clientProductByIdCache.set(id, { timestamp: Date.now(), product: data.product });
+        return data.product as Product;
+      }
+    }
+  } catch {
+    // Fall back to direct Supabase lookup below
+  }
+
+  if (!isSupabaseConfigured || !supabase) return null;
   try {
     const { data: row, error } = await supabase
       .from('products')
@@ -332,9 +466,14 @@ export async function getProductById(id: string): Promise<Product | null> {
 }
 
 /**
- * Fetch exact total number of published products in the Supabase backend.
+ * Fetch exact total number of published products (cached via Edge CDN /api/products/meta).
  */
 export async function getOverallProductCount(): Promise<number> {
+  const meta = await fetchCatalogMetaCached();
+  if (meta && meta.totalCount > 0) {
+    return meta.totalCount;
+  }
+
   if (isSupabaseConfigured && supabase) {
     try {
       const { count, error } = await supabase
@@ -353,16 +492,22 @@ export async function getOverallProductCount(): Promise<number> {
 }
 
 /**
- * Fetch distinct brands directly from Supabase for fast filter rendering.
+ * Fetch distinct brands (served from Edge-cached /api/products/meta so we never scan 1,000+ rows per page load).
  */
 export async function getDistinctBrands(): Promise<string[]> {
+  const meta = await fetchCatalogMetaCached();
+  if (meta && meta.brands.length > 1) {
+    return meta.brands;
+  }
+
   if (isSupabaseConfigured && supabase) {
     try {
       const { data, error } = await supabase
         .from('products')
         .select('brand')
         .eq('is_published', true)
-        .not('brand', 'is', null);
+        .not('brand', 'is', null)
+        .limit(500);
 
       if (!error && data) {
         const unique = Array.from(new Set(data.map((r: any) => r.brand).filter(Boolean)));

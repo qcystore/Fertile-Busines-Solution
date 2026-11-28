@@ -82,11 +82,11 @@ export const DepotContactModal: React.FC = () => {
                 <Phone className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
                 <div className="space-y-1.5">
                   <strong className="block text-slate-900 font-bold">Telephone / WhatsApp:</strong>
-                  <a href="tel:0543396687" className="text-slate-600 hover:text-amber-600 leading-relaxed block transition-colors">
-                    0543396687
+                  <a href="tel:0591777898" className="text-slate-600 hover:text-amber-600 leading-relaxed block transition-colors">
+                    0591777898
                   </a>
                   <a
-                    href="https://wa.me/233543396687"
+                    href="https://wa.me/233591777898"
                     target="_blank"
                     rel="noopener noreferrer"
                     className="inline-flex items-center gap-1.5 text-emerald-700 hover:text-emerald-600 font-semibold text-xs underline underline-offset-2 transition-colors"

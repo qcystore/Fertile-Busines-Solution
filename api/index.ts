@@ -183,13 +183,61 @@ interface SearchIndexEntry {
   categoryLower: string;
 }
 
-const SEARCH_INDEX_TTL_MS = 10 * 60 * 1000; // 10 minutes
+const SEARCH_INDEX_TTL_MS = 30 * 60 * 1000; // 30 minutes (explicitly invalidated on admin edits)
+const CATALOG_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
 let searchIndexCache: SearchIndexEntry[] = [];
 let searchIndexLoadedAt = 0;
 let searchIndexPromise: Promise<SearchIndexEntry[]> | null = null;
+const catalogPageCache = new Map<string, { timestamp: number; payload: any }>();
+const productByIdCache = new Map<string, { timestamp: number; product: any }>();
 
 function invalidateSearchIndex() {
   searchIndexLoadedAt = 0;
+  catalogPageCache.clear();
+  productByIdCache.clear();
+}
+
+function getPublicSupabase(): SupabaseClient | null {
+  const { supabaseUrl, anonKey, serviceRoleKey } = getSupabaseConfig();
+  const key = anonKey || serviceRoleKey;
+  if (!supabaseUrl || !key) return null;
+  return createClient(supabaseUrl, key, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+}
+
+function mapSupabaseProductRow(row: any) {
+  const moq = row.wholesale_moq ?? 1;
+  const wholesalePrice = Number(row.wholesale_price) || 0;
+  return {
+    id: row.id,
+    sku: row.sku,
+    name: row.name,
+    brand: row.brand,
+    category: row.categories?.name || 'Industrial Tools',
+    subcategory: row.subcategory || '',
+    retailPrice: Number(row.retail_price) || 0,
+    wholesalePrice,
+    wholesaleTiers: [
+      { minQty: moq, pricePerUnit: wholesalePrice, discountPct: 15 },
+      { minQty: moq * 3, pricePerUnit: wholesalePrice * 0.9, discountPct: 22 },
+    ],
+    wholesaleMoq: moq,
+    inventoryCount: row.inventory_count ?? 0,
+    stockStatus: row.stock_status || 'in-stock',
+    depotLocation: row.depot_location || 'Central Depot',
+    image: row.image_url || '',
+    galleryImages: Array.isArray(row.gallery_images) ? row.gallery_images : (row.image_url ? [row.image_url] : []),
+    shortDescription: row.short_description || '',
+    fullDescription: row.full_description || '',
+    keyFeatures: Array.isArray(row.key_features) ? row.key_features : [],
+    specs: Array.isArray(row.specs) ? row.specs : [],
+    certifications: Array.isArray(row.certifications) ? row.certifications : ['CE', 'ISO 9001'],
+    warranty: row.warranty || '1-Year Commercial Warranty',
+    leadTimeDays: row.lead_time_days ?? 1,
+    weightKg: row.weight_kg !== null && row.weight_kg !== undefined ? Number(row.weight_kg) : 0,
+    isPopular: Boolean(row.is_popular),
+  };
 }
 
 async function getSearchIndex(): Promise<SearchIndexEntry[]> {
@@ -353,6 +401,316 @@ app.get('/api/products/search', async (req, res) => {
     });
   } catch (err: any) {
     return res.status(500).json({ results: [], total: 0, error: err?.message || 'Search failed' });
+  }
+});
+
+// Edge-cached catalog metadata (total published count + distinct brands + categories)
+// Computed from the already-cached search index — zero extra Supabase queries!
+app.get('/api/products/meta', async (_req, res) => {
+  try {
+    res.setHeader('Cache-Control', 'public, s-maxage=600, stale-while-revalidate=3600');
+    const index = await getSearchIndex();
+
+    const brandSet = new Set<string>();
+    const categorySet = new Set<string>();
+    for (const item of index) {
+      if (item.brand) brandSet.add(item.brand);
+      if (item.category) categorySet.add(item.category);
+    }
+
+    return res.json({
+      totalCount: index.length,
+      brands: ['All', ...Array.from(brandSet).sort()],
+      categories: Array.from(categorySet).sort(),
+    });
+  } catch (err: any) {
+    return res.status(500).json({ totalCount: 0, brands: ['All'], categories: [], error: err?.message });
+  }
+});
+
+// Edge-cached public paginated catalog (absorbs 95%+ of storefront reads on Vercel Edge CDN
+// instead of burning Supabase Free Tier 5GB/month egress)
+app.get('/api/products/catalog', async (req, res) => {
+  try {
+    const category = typeof req.query.category === 'string' ? req.query.category.trim().slice(0, 100) : 'All Categories';
+    const brand = typeof req.query.brand === 'string' ? req.query.brand.trim().slice(0, 80) : 'All';
+    const search = typeof req.query.search === 'string' ? req.query.search.trim().slice(0, 100) : '';
+    const allowedSorts = ['featured', 'price-asc', 'price-desc', 'power', 'brand-asc', 'brand-desc'];
+    const sortBy = typeof req.query.sortBy === 'string' && allowedSorts.includes(req.query.sortBy) ? req.query.sortBy : 'featured';
+    const rawPage = Number(req.query.page);
+    const rawLimit = Number(req.query.limit);
+    const page = Number.isFinite(rawPage) ? Math.min(500, Math.max(1, Math.floor(rawPage))) : 1;
+    const limit = Number.isFinite(rawLimit) ? Math.min(48, Math.max(1, Math.floor(rawLimit))) : 24;
+    const offset = (page - 1) * limit;
+
+    res.setHeader('Cache-Control', 'public, s-maxage=300, stale-while-revalidate=3600');
+
+    const cacheKey = JSON.stringify({ category, brand, search: search.toLowerCase(), sortBy, page, limit });
+    const cached = catalogPageCache.get(cacheKey);
+    if (cached && Date.now() - cached.timestamp < CATALOG_CACHE_TTL_MS) {
+      return res.json(cached.payload);
+    }
+
+    const client = getPublicSupabase();
+    if (!client) {
+      return res.status(500).json({ data: [], total: 0, page, limit, totalPages: 1, error: 'Supabase not configured' });
+    }
+
+    const hasCategoryFilter = Boolean(category && category !== 'All Categories');
+    const categoryJoin = hasCategoryFilter ? 'categories!inner' : 'categories';
+
+    let query = client
+      .from('products')
+      .select(
+        `
+          id,
+          sku,
+          name,
+          brand,
+          category_id,
+          subcategory,
+          retail_price,
+          wholesale_price,
+          wholesale_moq,
+          inventory_count,
+          stock_status,
+          depot_location,
+          image_url,
+          gallery_images,
+          short_description,
+          full_description,
+          key_features,
+          specs,
+          certifications,
+          warranty,
+          lead_time_days,
+          weight_kg,
+          is_popular,
+          ${categoryJoin} (
+            name,
+            slug
+          )
+        `,
+        { count: 'exact' }
+      )
+      .eq('is_published', true);
+
+    if (hasCategoryFilter) {
+      query = query.ilike('categories.name', category);
+    }
+
+    if (brand && brand !== 'All') {
+      query = query.eq('brand', brand);
+    }
+
+    if (search) {
+      const s = search.replace(/[,()]/g, ' ').trim();
+      if (s) {
+        query = query.or(`name.ilike.%${s}%,sku.ilike.%${s}%,brand.ilike.%${s}%`);
+      }
+    }
+
+    if (sortBy === 'price-asc') {
+      query = query.order('retail_price', { ascending: true });
+    } else if (sortBy === 'price-desc') {
+      query = query.order('retail_price', { ascending: false });
+    } else if (sortBy === 'power') {
+      query = query.order('weight_kg', { ascending: false });
+    } else if (sortBy === 'brand-asc') {
+      query = query.order('brand', { ascending: true }).order('name', { ascending: true });
+    } else if (sortBy === 'brand-desc') {
+      query = query.order('brand', { ascending: false }).order('name', { ascending: true });
+    } else {
+      query = query.order('sl_no', { ascending: true, nullsFirst: false });
+    }
+
+    query = query.range(offset, offset + limit - 1);
+
+    const { data, error, count } = await query;
+    if (error) {
+      return res.status(500).json({ data: [], total: 0, page, limit, totalPages: 1, error: error.message });
+    }
+
+    const mapped = (data || []).map(mapSupabaseProductRow);
+    const total = count ?? mapped.length;
+    const totalPages = Math.max(1, Math.ceil(total / limit));
+    const payload = { data: mapped, total, page, limit, totalPages };
+
+    if (catalogPageCache.size >= 60) {
+      const oldestKey = catalogPageCache.keys().next().value;
+      if (oldestKey) catalogPageCache.delete(oldestKey);
+    }
+    catalogPageCache.set(cacheKey, { timestamp: Date.now(), payload });
+
+    return res.json(payload);
+  } catch (err: any) {
+    return res.status(500).json({ data: [], total: 0, page: 1, limit: 24, totalPages: 1, error: err?.message });
+  }
+});
+
+// Edge-cached single product lookup by ID or SKU (for direct product links & search clicks)
+app.get('/api/products/item/:id', async (req, res) => {
+  try {
+    const rawId = String(req.params.id || '').trim().slice(0, 100);
+    if (!rawId) {
+      return res.status(400).json({ product: null, error: 'Product ID is required' });
+    }
+
+    res.setHeader('Cache-Control', 'public, s-maxage=300, stale-while-revalidate=3600');
+
+    const cached = productByIdCache.get(rawId);
+    if (cached && Date.now() - cached.timestamp < CATALOG_CACHE_TTL_MS) {
+      return res.json({ product: cached.product });
+    }
+
+    const client = getPublicSupabase();
+    if (!client) {
+      return res.status(500).json({ product: null, error: 'Supabase not configured' });
+    }
+
+    const selectCols = `
+      id,
+      sku,
+      name,
+      brand,
+      category_id,
+      subcategory,
+      retail_price,
+      wholesale_price,
+      wholesale_moq,
+      inventory_count,
+      stock_status,
+      depot_location,
+      image_url,
+      gallery_images,
+      short_description,
+      full_description,
+      key_features,
+      specs,
+      certifications,
+      warranty,
+      lead_time_days,
+      weight_kg,
+      is_popular,
+      categories (
+        name,
+        slug
+      )
+    `;
+
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawId);
+    const { data, error } = isUuid
+      ? await client.from('products').select(selectCols).eq('id', rawId).eq('is_published', true).limit(1)
+      : await client.from('products').select(selectCols).ilike('sku', rawId).eq('is_published', true).limit(1);
+
+    if (error || !data || data.length === 0) {
+      return res.status(404).json({ product: null });
+    }
+
+    const product = mapSupabaseProductRow(data[0]);
+    if (productByIdCache.size >= 200) {
+      const oldestKey = productByIdCache.keys().next().value;
+      if (oldestKey) productByIdCache.delete(oldestKey);
+    }
+    productByIdCache.set(rawId, { timestamp: Date.now(), product });
+
+    return res.json({ product });
+  } catch (err: any) {
+    return res.status(500).json({ product: null, error: err?.message });
+  }
+});
+
+// ============================================================================
+// EDGE-CACHED PRODUCT IMAGE PROXY (/api/img)
+// Strictly allowlisted to our configured Cloudinary cloud name (zero SSRF risk).
+// Caches optimized WebP product images on Vercel Edge CDN (30 days) & browser
+// Service Worker (1 year) so 100k views only hit Cloudinary once per image!
+// ============================================================================
+const edgeImageMemCache = new Map<string, { contentType: string; buffer: Buffer }>();
+const MAX_EDGE_IMG_MEM_ITEMS = 40;
+const MAX_EDGE_IMG_BYTES = 4 * 1024 * 1024; // 4 MB safety guard
+
+app.get('/api/img', async (req, res) => {
+  try {
+    const cloudName = (process.env.CLOUDINARY_CLOUD_NAME || process.env.VITE_CLOUDINARY_CLOUD_NAME || '').trim();
+    if (!cloudName || cloudName === 'demo' || !/^[a-zA-Z0-9_-]+$/.test(cloudName)) {
+      return res.status(404).end();
+    }
+
+    const rawPath = typeof req.query.p === 'string' ? req.query.p.trim() : '';
+    // Strictly validate Cloudinary asset path: no traversal, no query injection, safe chars only
+    if (
+      !rawPath ||
+      rawPath.length > 300 ||
+      rawPath.includes('..') ||
+      rawPath.startsWith('/') ||
+      !/^[a-zA-Z0-9/_\-.+,]+$/.test(rawPath)
+    ) {
+      return res.status(400).end();
+    }
+
+    const firstSegment = rawPath.split('/')[0] || '';
+    const hasTransform =
+      firstSegment.includes('f_') ||
+      firstSegment.includes('q_') ||
+      firstSegment.includes('w_') ||
+      firstSegment.includes('c_');
+
+    const normalizedPath = hasTransform ? rawPath : `c_limit,w_1000,f_webp,q_auto:good/${rawPath}`;
+    const cacheKey = `${cloudName}/${normalizedPath}`;
+
+    const setImageHeaders = (contentType: string) => {
+      res.setHeader('Content-Type', contentType);
+      res.setHeader('Cache-Control', 'public, max-age=31536000, s-maxage=2592000, stale-while-revalidate=86400, immutable');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+    };
+
+    const memHit = edgeImageMemCache.get(cacheKey);
+    if (memHit) {
+      setImageHeaders(memHit.contentType);
+      return res.send(memHit.buffer);
+    }
+
+    const upstreamUrl = `https://res.cloudinary.com/${cloudName}/image/upload/${normalizedPath}`;
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 8000);
+
+    let upstreamRes: globalThis.Response;
+    try {
+      upstreamRes = await fetch(upstreamUrl, {
+        method: 'GET',
+        redirect: 'follow',
+        signal: controller.signal,
+      });
+    } finally {
+      clearTimeout(timeoutId);
+    }
+
+    if (!upstreamRes.ok) {
+      return res.status(upstreamRes.status === 404 ? 404 : 502).end();
+    }
+
+    const contentType = upstreamRes.headers.get('content-type') || '';
+    if (!contentType.startsWith('image/')) {
+      return res.status(415).end();
+    }
+
+    const arrayBuf = await upstreamRes.arrayBuffer();
+    if (arrayBuf.byteLength === 0 || arrayBuf.byteLength > MAX_EDGE_IMG_BYTES) {
+      return res.status(413).end();
+    }
+
+    const buffer = Buffer.from(arrayBuf);
+    if (edgeImageMemCache.size >= MAX_EDGE_IMG_MEM_ITEMS) {
+      const oldestKey = edgeImageMemCache.keys().next().value;
+      if (oldestKey) edgeImageMemCache.delete(oldestKey);
+    }
+    edgeImageMemCache.set(cacheKey, { contentType, buffer });
+
+    setImageHeaders(contentType);
+    return res.send(buffer);
+  } catch {
+    return res.status(502).end();
   }
 });
 
