@@ -28,6 +28,7 @@ import {
 import { AnimatePresence, motion } from 'motion/react';
 
 // Dynamic code splitting for secondary pages to optimize initial bundle size & main-thread execution
+const AdminConsole = lazy(() => import('./admin-console/AdminConsole'));
 const AllProductsPage = lazy(() => import('./pages/AllProductsPage'));
 const ProductDetailPage = lazy(() => import('./pages/ProductDetailPage'));
 const BulkPortalPage = lazy(() => import('./pages/BulkPortalPage'));
@@ -108,6 +109,12 @@ const MainContent: React.FC = () => {
         return (
           <Suspense fallback={<AuthPageSkeleton />}>
             <LoginPage />
+          </Suspense>
+        );
+      case 'admin-console':
+        return (
+          <Suspense fallback={<AllProductsSkeleton />}>
+            <AdminConsole />
           </Suspense>
         );
       case 'admin':

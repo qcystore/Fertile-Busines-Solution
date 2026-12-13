@@ -1,0 +1,506 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { LayoutDashboard, ClipboardList, Wallet, Users, Trash2, Download, RefreshCw, Search, Loader2, LogOut } from 'lucide-react';
+import { useQuote } from '../context/QuoteContext';
+import { getSupabaseAccessToken } from '../lib/supabase';
+import { ORDER_STATUS_LIST, PAYMENT_STATUS_LIST, getOrderStatusMeta, getPaymentStatusMeta } from '../lib/orderStatus';
+import { QuoteRequest, QuoteStatus, PaymentStatus } from '../types';
+
+type Tab = 'home' | 'orders' | 'financials' | 'users';
+
+interface AdminUser {
+  id: string;
+  full_name?: string;
+  email?: string;
+  phone?: string;
+  company_name?: string;
+  role?: string;
+  is_admin: boolean;
+  is_wholesale_verified: boolean;
+  created_at?: string;
+}
+
+const NAV: { id: Tab; label: string; icon: React.ElementType }[] = [
+  { id: 'home', label: 'Home', icon: LayoutDashboard },
+  { id: 'orders', label: 'Orders & RFQs', icon: ClipboardList },
+  { id: 'financials', label: 'Financials', icon: Wallet },
+  { id: 'users', label: 'Users', icon: Users },
+];
+
+const ghs = (n: number) => `GH₵ ${(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+async function adminFetch(path: string, init: RequestInit = {}) {
+  const token = await getSupabaseAccessToken();
+  const headers: Record<string, string> = { ...(init.headers as Record<string, string> | undefined) };
+  if (token) headers['Authorization'] = `Bearer ${token}`;
+  if (init.body) headers['Content-Type'] = 'application/json';
+  const res = await fetch(path, { ...init, headers });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+  return data;
+}
+
+export default function AdminConsole() {
+  const { currentUser, showToast, navigateTo, logout } = useQuote();
+  const [tab, setTab] = useState<Tab>('home');
+  const [orders, setOrders] = useState<QuoteRequest[]>([]);
+  const [users, setUsers] = useState<AdminUser[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  const loadAll = async () => {
+    setLoading(true);
+    setLoadError(null);
+    try {
+      const [o, u] = await Promise.all([adminFetch('/api/admin/orders'), adminFetch('/api/admin/users')]);
+      setOrders(o.orders || []);
+      setUsers(u.users || []);
+    } catch (err: any) {
+      setLoadError(err.message || 'Could not load admin data');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadAll();
+  }, []);
+
+  const updateOrder = async (id: string, body: Record<string, string>) => {
+    setBusyId(id);
+    try {
+      const data = await adminFetch(`/api/admin/orders/${encodeURIComponent(id)}/status`, {
+        method: 'PATCH',
+        body: JSON.stringify(body),
+      });
+      setOrders((prev) => prev.map((o) => (o.id === id ? data.order : o)));
+      showToast(`Order ${data.order.referenceNumber} updated`, 'success');
+    } catch (err: any) {
+      showToast(err.message, 'warning');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const deleteOrder = async (order: QuoteRequest) => {
+    if (!window.confirm(`Permanently delete ${order.referenceNumber}? This cannot be undone.`)) return;
+    setBusyId(order.id);
+    try {
+      await adminFetch(`/api/admin/orders/${encodeURIComponent(order.id)}`, { method: 'DELETE' });
+      setOrders((prev) => prev.filter((o) => o.id !== order.id));
+      showToast(`Order ${order.referenceNumber} deleted`, 'success');
+    } catch (err: any) {
+      showToast(err.message, 'warning');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const stats = useMemo(() => {
+    const active = orders.filter((o) => o.status !== 'cancelled');
+    const paid = active.filter((o) => o.paymentStatus === 'paid');
+    const unpaid = active.filter((o) => o.paymentStatus !== 'paid');
+    return {
+      total: orders.length,
+      pending: orders.filter((o) => o.status === 'pending_review').length,
+      dispatchPending: active.filter((o) => o.status === 'confirmed' || o.status === 'approved' || o.status === 'paid' || o.status === 'processing').length,
+      revenuePaid: paid.reduce((s, o) => s + (o.estimatedTotal || 0), 0),
+      outstanding: unpaid.reduce((s, o) => s + (o.estimatedTotal || 0), 0),
+      paidCount: paid.length,
+      unpaidCount: unpaid.length,
+    };
+  }, [orders]);
+
+  const exportCsv = () => {
+    const header = ['Reference', 'Date', 'Customer', 'Company', 'Phone', 'Email', 'Total', 'Status', 'Payment', 'Delivery'];
+    const rows = orders.map((o) => [
+      o.referenceNumber,
+      new Date(o.createdAt).toISOString(),
+      o.contactName,
+      o.companyName,
+      o.phone,
+      o.email,
+      (o.estimatedTotal || 0).toFixed(2),
+      getOrderStatusMeta(o.status).label,
+      getPaymentStatusMeta(o.paymentStatus).label,
+      o.jobsiteAddress,
+    ]);
+    const csv = [header, ...rows].map((r) => r.map((c) => `"${String(c ?? '').replace(/"/g, '""')}"`).join(',')).join('\n');
+    const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `fertile-orders-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  return (
+    <div className="min-h-[100dvh] bg-[#F0F2F5] text-slate-900 flex flex-col md:flex-row">
+      {/* Sidebar */}
+      <aside className="md:w-60 shrink-0 bg-[#002D5B] text-blue-100/80 flex md:flex-col">
+        <div className="hidden md:flex items-center gap-2 px-5 h-16 border-b border-white/10">
+          <span className="font-black text-white tracking-tight">FERTILE</span>
+          <span className="text-[10px] font-bold uppercase bg-amber-500 text-slate-950 px-1.5 py-0.5 rounded">Admin</span>
+        </div>
+        <nav className="flex md:flex-col gap-1 p-2 md:p-3 overflow-x-auto flex-1">
+          {NAV.map((item) => {
+            const Icon = item.icon;
+            const active = tab === item.id;
+            return (
+              <button
+                key={item.id}
+                onClick={() => setTab(item.id)}
+                className={`flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm whitespace-nowrap transition-colors ${
+                  active ? 'bg-white/10 text-white font-semibold' : 'hover:bg-white/5 text-blue-100/70'
+                }`}
+              >
+                <Icon className={`w-4 h-4 ${active ? 'text-amber-400' : ''}`} />
+                {item.label}
+              </button>
+            );
+          })}
+        </nav>
+        <div className="hidden md:block p-3 border-t border-white/10 space-y-2">
+          <div className="px-3 text-xs text-slate-400 truncate">{currentUser?.email || 'Signed in'}</div>
+          <button onClick={() => navigateTo('catalog')} className="w-full flex items-center gap-2 px-3 py-2 rounded-lg text-sm hover:bg-white/5">
+            <LogOut className="w-4 h-4" /> Back to store
+          </button>
+        </div>
+      </aside>
+
+      {/* Main */}
+      <main className="flex-1 min-w-0 p-4 md:p-8 space-y-6">
+        <header className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h1 className="text-xl font-bold text-slate-900">{NAV.find((n) => n.id === tab)?.label}</h1>
+            <p className="text-xs text-slate-500">Fertile Business admin console</p>
+          </div>
+          <button
+            onClick={loadAll}
+            disabled={loading}
+            className="flex items-center gap-1.5 px-3 py-2 text-xs font-semibold bg-white border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} /> Refresh
+          </button>
+        </header>
+
+        {loadError && (
+          <div className="bg-rose-50 border border-rose-200 text-rose-800 text-sm rounded-lg p-3">{loadError}</div>
+        )}
+
+        {loading && orders.length === 0 ? (
+          <div className="bg-white rounded-xl border border-slate-200 p-10 flex items-center justify-center gap-2 text-sm text-slate-500">
+            <Loader2 className="w-4 h-4 animate-spin" /> Loading admin data…
+          </div>
+        ) : tab === 'home' ? (
+          <HomeView stats={stats} orders={orders} onOpenOrders={() => setTab('orders')} />
+        ) : tab === 'orders' ? (
+          <OrdersView orders={orders} busyId={busyId} onUpdate={updateOrder} onDelete={deleteOrder} onExport={exportCsv} />
+        ) : tab === 'financials' ? (
+          <FinancialsView orders={orders} stats={stats} />
+        ) : (
+          <UsersView users={users} />
+        )}
+      </main>
+    </div>
+  );
+}
+
+function Card({ title, value, hint }: { title: string; value: string; hint?: string }) {
+  return (
+    <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-2xs">
+      <div className="text-[11px] uppercase tracking-wide text-[#002D5B]/70 font-semibold">{title}</div>
+      <div className="text-2xl font-bold text-slate-900 tabular-nums mt-1">{value}</div>
+      {hint && <div className="text-xs text-slate-500 mt-1">{hint}</div>}
+    </div>
+  );
+}
+
+function HomeView({ stats, orders, onOpenOrders }: { stats: any; orders: QuoteRequest[]; onOpenOrders: () => void }) {
+  const recent = [...orders].sort((a, b) => +new Date(b.createdAt) - +new Date(a.createdAt)).slice(0, 6);
+  return (
+    <div className="space-y-6">
+      <div className="grid grid-cols-2 xl:grid-cols-4 gap-3">
+        <Card title="Total orders" value={String(stats.total)} hint={`${stats.pending} awaiting confirmation`} />
+        <Card title="Ready to fulfil" value={String(stats.dispatchPending)} hint="Confirmed or paid, not yet dispatched" />
+        <Card title="Paid revenue" value={ghs(stats.revenuePaid)} hint={`${stats.paidCount} paid orders`} />
+        <Card title="Outstanding" value={ghs(stats.outstanding)} hint={`${stats.unpaidCount} unpaid orders`} />
+      </div>
+      <section className="bg-white rounded-xl border border-slate-200 shadow-2xs">
+        <div className="flex items-center justify-between px-4 py-3 border-b border-slate-200">
+          <h2 className="font-semibold text-slate-900">Recent orders</h2>
+          <button onClick={onOpenOrders} className="text-xs font-semibold text-[#002D5B] hover:underline">View all</button>
+        </div>
+        {recent.length === 0 ? (
+          <p className="p-6 text-sm text-slate-500 text-center">No orders yet.</p>
+        ) : (
+          <ul className="divide-y divide-slate-100">
+            {recent.map((o) => {
+              const s = getOrderStatusMeta(o.status);
+              return (
+                <li key={o.id} className="flex items-center justify-between gap-3 px-4 py-3 text-sm">
+                  <div className="min-w-0">
+                    <div className="font-mono font-semibold text-slate-900">{o.referenceNumber}</div>
+                    <div className="text-xs text-slate-500 truncate">{o.contactName} · {new Date(o.createdAt).toLocaleDateString()}</div>
+                  </div>
+                  <div className="flex items-center gap-3 shrink-0">
+                    <span className={`px-2 py-0.5 rounded text-[11px] font-bold ${s.badgeClass}`}>{s.label}</span>
+                    <span className="font-semibold tabular-nums">{ghs(o.estimatedTotal)}</span>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </section>
+    </div>
+  );
+}
+
+function OrdersView({
+  orders,
+  busyId,
+  onUpdate,
+  onDelete,
+  onExport,
+}: {
+  orders: QuoteRequest[];
+  busyId: string | null;
+  onUpdate: (id: string, body: Record<string, string>) => void;
+  onDelete: (o: QuoteRequest) => void;
+  onExport: () => void;
+}) {
+  const [query, setQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState<string>('all');
+  const [openId, setOpenId] = useState<string | null>(null);
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return orders.filter((o) => {
+      if (statusFilter !== 'all' && o.status !== statusFilter) return false;
+      if (!q) return true;
+      return [o.referenceNumber, o.contactName, o.companyName, o.phone, o.email].some((v) =>
+        (v || '').toLowerCase().includes(q)
+      );
+    });
+  }, [orders, query, statusFilter]);
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-col lg:flex-row lg:items-center gap-3">
+        <div className="relative flex-1">
+          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+          <input
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search reference, customer, company, phone or email"
+            className="w-full pl-9 pr-3 py-2 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#002D5B]/30"
+          />
+        </div>
+        <select
+          value={statusFilter}
+          onChange={(e) => setStatusFilter(e.target.value)}
+          className="px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg"
+        >
+          <option value="all">All statuses ({orders.length})</option>
+          {ORDER_STATUS_LIST.map((s) => (
+            <option key={s.value} value={s.value}>{s.label}</option>
+          ))}
+        </select>
+        <button onClick={onExport} className="flex items-center justify-center gap-1.5 px-3 py-2 text-sm font-semibold bg-white border border-slate-200 rounded-lg hover:bg-slate-50">
+          <Download className="w-4 h-4" /> Export CSV
+        </button>
+      </div>
+
+      <div className="bg-white rounded-xl border border-slate-200 shadow-2xs overflow-x-auto">
+        <table className="w-full text-sm">
+          <thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
+            <tr>
+              <th className="text-left font-semibold px-4 py-2.5">Reference</th>
+              <th className="text-left font-semibold px-4 py-2.5">Customer</th>
+              <th className="text-right font-semibold px-4 py-2.5">Total</th>
+              <th className="text-left font-semibold px-4 py-2.5">Status</th>
+              <th className="text-left font-semibold px-4 py-2.5">Payment</th>
+              <th className="text-right font-semibold px-4 py-2.5">Actions</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100">
+            {filtered.length === 0 && (
+              <tr>
+                <td colSpan={6} className="px-4 py-8 text-center text-slate-500">No orders match these filters.</td>
+              </tr>
+            )}
+            {filtered.map((o) => {
+              const busy = busyId === o.id;
+              const open = openId === o.id;
+              const sMeta = getOrderStatusMeta(o.status);
+              const pMeta = getPaymentStatusMeta(o.paymentStatus);
+              return (
+                <React.Fragment key={o.id}>
+                  <tr className="hover:bg-slate-50/70">
+                    <td className="px-4 py-3">
+                      <button onClick={() => setOpenId(open ? null : o.id)} className="text-left">
+                        <div className="font-mono font-semibold text-slate-900">{o.referenceNumber}</div>
+                        <div className="text-xs text-slate-500">{new Date(o.createdAt).toLocaleDateString()}</div>
+                      </button>
+                    </td>
+                    <td className="px-4 py-3">
+                      <div className="font-medium text-slate-900">{o.contactName}</div>
+                      <div className="text-xs text-slate-500">{o.companyName || o.phone}</div>
+                    </td>
+                    <td className="px-4 py-3 text-right font-semibold tabular-nums">{ghs(o.estimatedTotal)}</td>
+                    <td className="px-4 py-3">
+                      <select
+                        disabled={busy}
+                        value={o.status}
+                        onChange={(e) => onUpdate(o.id, { status: e.target.value as QuoteStatus })}
+                        className={`px-2 py-1 text-xs font-semibold rounded border ${sMeta.badgeClass}`}
+                      >
+                        {ORDER_STATUS_LIST.map((s) => (
+                          <option key={s.value} value={s.value}>{s.label}</option>
+                        ))}
+                      </select>
+                    </td>
+                    <td className="px-4 py-3">
+                      <select
+                        disabled={busy}
+                        value={o.paymentStatus || 'unpaid'}
+                        onChange={(e) => onUpdate(o.id, { paymentStatus: e.target.value as PaymentStatus })}
+                        className={`px-2 py-1 text-xs font-semibold rounded border border-slate-200 ${pMeta.className}`}
+                      >
+                        {PAYMENT_STATUS_LIST.map((p) => (
+                          <option key={p.value} value={p.value}>{p.label}</option>
+                        ))}
+                      </select>
+                    </td>
+                    <td className="px-4 py-3 text-right">
+                      <button
+                        onClick={() => onDelete(o)}
+                        disabled={busy}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-50 rounded-lg disabled:opacity-50"
+                      >
+                        {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
+                        Delete
+                      </button>
+                    </td>
+                  </tr>
+                  {open && (
+                    <tr className="bg-slate-50">
+                      <td colSpan={6} className="px-4 py-4">
+                        <div className="grid md:grid-cols-3 gap-4 text-xs">
+                          <div className="space-y-1">
+                            <div className="font-semibold text-slate-500 uppercase tracking-wide">Customer</div>
+                            <div>{o.contactName}{o.companyName ? ` · ${o.companyName}` : ''}</div>
+                            <div>{o.phone}</div>
+                            {o.email && !o.email.endsWith('no-email@fertilebusiness.com') && <div>{o.email}</div>}
+                          </div>
+                          <div className="space-y-1">
+                            <div className="font-semibold text-slate-500 uppercase tracking-wide">Delivery</div>
+                            <div>{o.jobsiteAddress}{o.city ? `, ${o.city}` : ''}</div>
+                            <div>Terms: {o.paymentTermsRequested}</div>
+                            {o.specialInstructions && <div className="text-amber-900">Note: {o.specialInstructions}</div>}
+                          </div>
+                          <div className="space-y-1">
+                            <div className="font-semibold text-slate-500 uppercase tracking-wide">Items ({o.items.length})</div>
+                            {o.items.map((it, i) => (
+                              <div key={i} className="flex justify-between gap-2">
+                                <span className="truncate">{it.product.name} × {it.quantity}</span>
+                                <span className="tabular-nums">{ghs(it.quantity * it.unitPrice)}</span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      </td>
+                    </tr>
+                  )}
+                </React.Fragment>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+function FinancialsView({ orders, stats }: { orders: QuoteRequest[]; stats: any }) {
+  const byPayment = PAYMENT_STATUS_LIST.map((p) => {
+    const list = orders.filter((o) => (o.paymentStatus || 'unpaid') === p.value && o.status !== 'cancelled');
+    return { ...p, count: list.length, value: list.reduce((s, o) => s + (o.estimatedTotal || 0), 0) };
+  });
+  return (
+    <div className="space-y-6">
+      <div className="grid grid-cols-2 xl:grid-cols-4 gap-3">
+        <Card title="Paid revenue" value={ghs(stats.revenuePaid)} hint={`${stats.paidCount} orders`} />
+        <Card title="Outstanding" value={ghs(stats.outstanding)} hint={`${stats.unpaidCount} orders`} />
+        <Card title="Cancelled" value={String(orders.filter((o) => o.status === 'cancelled').length)} hint="Excluded from totals" />
+        <Card title="Delivered" value={String(orders.filter((o) => o.status === 'delivered').length)} hint="Completed orders" />
+      </div>
+      <section className="bg-white rounded-xl border border-slate-200 shadow-2xs">
+        <div className="px-4 py-3 border-b border-slate-200 font-semibold">By payment status</div>
+        <ul className="divide-y divide-slate-100">
+          {byPayment.map((p) => (
+            <li key={p.value} className="flex items-center justify-between px-4 py-3 text-sm">
+              <span className={`px-2 py-0.5 rounded text-xs font-semibold ${p.className}`}>{p.label}</span>
+              <span className="text-slate-500 tabular-nums">{p.count} orders</span>
+              <span className="font-semibold tabular-nums">{ghs(p.value)}</span>
+            </li>
+          ))}
+        </ul>
+      </section>
+    </div>
+  );
+}
+
+function UsersView({ users }: { users: AdminUser[] }) {
+  const [query, setQuery] = useState('');
+  const filtered = users.filter((u) =>
+    [u.full_name, u.email, u.company_name, u.phone].some((v) => (v || '').toLowerCase().includes(query.trim().toLowerCase()))
+  );
+  return (
+    <div className="space-y-4">
+      <input
+        value={query}
+        onChange={(e) => setQuery(e.target.value)}
+        placeholder="Search name, email, company or phone"
+        className="w-full max-w-md px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#002D5B]/30"
+      />
+      <div className="bg-white rounded-xl border border-slate-200 shadow-2xs overflow-x-auto">
+        <table className="w-full text-sm">
+          <thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
+            <tr>
+              <th className="text-left font-semibold px-4 py-2.5">Name</th>
+              <th className="text-left font-semibold px-4 py-2.5">Company</th>
+              <th className="text-left font-semibold px-4 py-2.5">Contact</th>
+              <th className="text-left font-semibold px-4 py-2.5">Access</th>
+              <th className="text-left font-semibold px-4 py-2.5">Joined</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100">
+            {filtered.map((u) => (
+              <tr key={u.id} className="hover:bg-slate-50/70">
+                <td className="px-4 py-3 font-medium text-slate-900">{u.full_name || '—'}</td>
+                <td className="px-4 py-3 text-slate-600">{u.company_name || '—'}</td>
+                <td className="px-4 py-3 text-slate-600">
+                  <div>{u.email || '—'}</div>
+                  <div className="text-xs text-slate-500">{u.phone || ''}</div>
+                </td>
+                <td className="px-4 py-3 space-x-1">
+                  {u.is_admin && <span className="px-2 py-0.5 rounded text-[11px] font-bold bg-purple-100 text-purple-900">Admin</span>}
+                  {u.is_wholesale_verified && <span className="px-2 py-0.5 rounded text-[11px] font-bold bg-emerald-100 text-emerald-900">Wholesale</span>}
+                  {!u.is_admin && !u.is_wholesale_verified && <span className="px-2 py-0.5 rounded text-[11px] bg-slate-100 text-slate-600">Retail</span>}
+                </td>
+                <td className="px-4 py-3 text-slate-500 text-xs">{u.created_at ? new Date(u.created_at).toLocaleDateString() : '—'}</td>
+              </tr>
+            ))}
+            {filtered.length === 0 && (
+              <tr>
+                <td colSpan={5} className="px-4 py-8 text-center text-slate-500">No users match.</td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}

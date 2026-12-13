@@ -38,6 +38,9 @@ export function parsePath(pathname: string, search: string): RouteMatch {
   if (cleanPath === '/auth') {
     return { view: 'auth', path: '/auth', params: {}, searchParams };
   }
+  if (cleanPath === '/admin/console') {
+    return { view: 'admin-console', path: '/admin/console', params: {}, searchParams };
+  }
   if (cleanPath === '/admin') {
     return { view: 'admin', path: '/admin', params: {}, searchParams };
   }
