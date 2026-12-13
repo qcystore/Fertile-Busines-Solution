@@ -132,6 +132,8 @@ const MainContent: React.FC = () => {
     }
   };
 
+  const isAdminConsole = currentView === 'admin-console';
+
   return (
     <div className="min-h-screen w-full max-w-full overflow-x-clip bg-slate-100 flex flex-col font-sans text-slate-900">
       
@@ -139,7 +141,7 @@ const MainContent: React.FC = () => {
       <SEOHead />
 
       {/* Dynamic Global Header with Retail / Wholesale States */}
-      <Navbar />
+      {!isAdminConsole && <Navbar />}
 
       {/* Main Content Dynamic Views */}
       <main className="flex-1 relative w-full max-w-full overflow-x-clip">
@@ -150,10 +152,10 @@ const MainContent: React.FC = () => {
         </AnimatePresence>
       </main>
 
-      <CartDrawer />
+      {!isAdminConsole && <CartDrawer />}
 
       {/* Dynamic Product Detail Modal (Accommodates Retail vs Wholesale states) */}
-      <ProductDetailModal />
+      {!isAdminConsole && <ProductDetailModal />}
 
       {/* Global Toast Notification */}
       <AnimatePresence>
@@ -175,7 +177,7 @@ const MainContent: React.FC = () => {
       </AnimatePresence>
 
       {/* Industrial Footer */}
-      <Footer />
+      {!isAdminConsole && <Footer />}
     </div>
   );
 };

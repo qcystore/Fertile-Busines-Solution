@@ -124,90 +124,122 @@ export default function AdminConsole() {
     loadAll();
   }, []);
 
-  const updateOrder = async (id: string, body: Record<string, string>) => {
-    setBusyId(id);
+  // Optimistic helper: show the change now, run the request, undo it if the request fails.
+  const optimistic = async (
+    apply: () => void,
+    rollback: () => void,
+    request: () => Promise<any>,
+    okMessage: string | null,
+    onSuccess?: (data: any) => void
+  ) => {
+    apply();
     try {
-      const data = await adminFetch(`/api/admin/orders/${encodeURIComponent(id)}/status`, {
-        method: 'PATCH',
-        body: JSON.stringify(body),
-      });
-      setOrders((prev) => prev.map((o) => (o.id === id ? data.order : o)));
-      showToast(`Order ${data.order.referenceNumber} updated`, 'success');
+      const data = await request();
+      if (onSuccess) onSuccess(data);
+      if (okMessage) showToast(okMessage, 'success');
+      return true;
     } catch (err: any) {
-      showToast(err.message, 'warning');
-    } finally {
-      setBusyId(null);
+      rollback();
+      showToast(err?.message || 'Something went wrong. The change was undone.', 'warning');
+      return false;
     }
   };
 
-  const updateApplication = async (id: string, status: string, reviewNotes?: string) => {
-    setBusyId(id);
-    try {
-      const data = await adminFetch(`/api/admin/wholesale-applications/${encodeURIComponent(id)}`, {
-        method: 'PATCH',
-        body: JSON.stringify({ status, reviewNotes }),
-      });
-      setApplications((prev) => prev.map((a) => (a.id === id ? data.application : a)));
-      showToast(`Application marked ${status.replace('_', ' ')}`, 'success');
-      loadAll();
-    } catch (err: any) {
-      showToast(err.message, 'warning');
-    } finally {
-      setBusyId(null);
+  const updateOrder = (id: string, body: Record<string, string>) => {
+    const prev = orders.find((o) => o.id === id);
+    if (!prev) return;
+    const patch: Partial<QuoteRequest> = {};
+    if (body.status) {
+      patch.status = body.status as QuoteStatus;
+      if (body.status === 'paid') patch.paymentStatus = 'paid';
     }
+    if (body.paymentStatus) patch.paymentStatus = body.paymentStatus as PaymentStatus;
+    if (body.adminNote !== undefined) patch.adminNote = body.adminNote;
+    if (body.assignedEngineer !== undefined) patch.assignedEngineer = body.assignedEngineer;
+    const okMessage = body.status || body.paymentStatus ? null : 'Saved';
+    optimistic(
+      () => setOrders((list) => list.map((o) => (o.id === id ? { ...o, ...patch } : o))),
+      () => setOrders((list) => list.map((o) => (o.id === id ? prev : o))),
+      () =>
+        adminFetch(`/api/admin/orders/${encodeURIComponent(id)}/status`, {
+          method: 'PATCH',
+          body: JSON.stringify(body),
+        }),
+      okMessage,
+      (data) => {
+        if (data?.order) setOrders((list) => list.map((o) => (o.id === id ? data.order : o)));
+        if (body.status || body.paymentStatus) showToast(`Order ${prev.referenceNumber} updated`, 'success');
+      }
+    );
   };
 
-  const setWholesale = async (u: AdminUser, verified: boolean) => {
-    setBusyId(u.id);
-    try {
-      await adminFetch(`/api/admin/users/${encodeURIComponent(u.id)}/wholesale`, {
-        method: 'PATCH',
-        body: JSON.stringify({ verified }),
-      });
-      setUsers((prev) => prev.map((x) => (x.id === u.id ? { ...x, is_wholesale_verified: verified } : x)));
-      showToast(`${u.full_name || u.email} ${verified ? 'verified for wholesale' : 'wholesale access removed'}`, 'success');
-    } catch (err: any) {
-      showToast(err.message, 'warning');
-    } finally {
-      setBusyId(null);
-    }
+  const updateApplication = (id: string, status: string, reviewNotes?: string) => {
+    const prev = applications.find((a) => a.id === id);
+    if (!prev) return;
+    optimistic(
+      () =>
+        setApplications((list) =>
+          list.map((a) => (a.id === id ? { ...a, status: status as WholesaleApp['status'], review_notes: reviewNotes ?? a.review_notes } : a))
+        ),
+      () => setApplications((list) => list.map((a) => (a.id === id ? prev : a))),
+      () =>
+        adminFetch(`/api/admin/wholesale-applications/${encodeURIComponent(id)}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ status, reviewNotes }),
+        }),
+      `Application marked ${status.replace('_', ' ')}`,
+      (data) => {
+        if (data?.application) setApplications((list) => list.map((a) => (a.id === id ? data.application : a)));
+        if (status === 'approved') loadAll();
+      }
+    );
   };
 
-  const setRole = async (u: AdminUser, role: 'admin' | 'retail') => {
+  const setWholesale = (u: AdminUser, verified: boolean) => {
+    optimistic(
+      () => setUsers((list) => list.map((x) => (x.id === u.id ? { ...x, is_wholesale_verified: verified } : x))),
+      () => setUsers((list) => list.map((x) => (x.id === u.id ? { ...x, is_wholesale_verified: !verified } : x))),
+      () =>
+        adminFetch(`/api/admin/users/${encodeURIComponent(u.id)}/wholesale`, {
+          method: 'PATCH',
+          body: JSON.stringify({ verified }),
+        }),
+      `${u.full_name || u.email} ${verified ? 'verified for wholesale' : 'wholesale access removed'}`
+    );
+  };
+
+  const setRole = (u: AdminUser, role: 'admin' | 'retail') => {
     const name = u.full_name || u.email || 'this user';
     requestConfirm(
       role === 'admin'
         ? { title: 'Make admin?', message: `${name} will get full admin access.`, confirmLabel: 'Make admin' }
         : { title: 'Remove admin access?', message: `${name} will lose admin access.`, confirmLabel: 'Remove access', danger: true },
-      async () => {
-        setBusyId(u.id);
-        try {
-          await adminFetch('/api/admin/set-role', { method: 'POST', body: JSON.stringify({ userId: u.id, role }) });
-          setUsers((prev) => prev.map((x) => (x.id === u.id ? { ...x, is_admin: role === 'admin', role } : x)));
-          showToast('Role updated', 'success');
-        } catch (err: any) {
-          showToast(err.message, 'warning');
-        } finally {
-          setBusyId(null);
-        }
-      }
+      () =>
+        optimistic(
+          () => setUsers((list) => list.map((x) => (x.id === u.id ? { ...x, is_admin: role === 'admin', role } : x))),
+          () => setUsers((list) => list.map((x) => (x.id === u.id ? u : x))),
+          () => adminFetch('/api/admin/set-role', { method: 'POST', body: JSON.stringify({ userId: u.id, role }) }),
+          'Role updated'
+        )
     );
   };
 
   const deleteOrder = (order: QuoteRequest) =>
     requestConfirm(
       { title: 'Delete order?', message: `${order.referenceNumber} and its items will be permanently removed.`, confirmLabel: 'Delete', danger: true },
-      async () => {
-        setBusyId(order.id);
-        try {
-          await adminFetch(`/api/admin/orders/${encodeURIComponent(order.id)}`, { method: 'DELETE' });
-          setOrders((prev) => prev.filter((o) => o.id !== order.id));
-          showToast(`Order ${order.referenceNumber} deleted`, 'success');
-        } catch (err: any) {
-          showToast(err.message, 'warning');
-        } finally {
-          setBusyId(null);
-        }
+      () => {
+        const index = orders.findIndex((o) => o.id === order.id);
+        optimistic(
+          () => setOrders((list) => list.filter((o) => o.id !== order.id)),
+          () =>
+            setOrders((list) => {
+              const copy = [...list];
+              copy.splice(Math.max(0, index), 0, order);
+              return copy;
+            }),
+          () => adminFetch(`/api/admin/orders/${encodeURIComponent(order.id)}`, { method: 'DELETE' }),
+          `Order ${order.referenceNumber} deleted`
+        );
       }
     );
 
@@ -320,7 +352,7 @@ export default function AdminConsole() {
         ) : tab === 'products' ? (
           <ProductsView onNotify={showToast} categories={categories} onReload={loadAll} onConfirm={requestConfirm} />
         ) : tab === 'categories' ? (
-          <CategoriesView categories={categories} onNotify={showToast} onReload={loadAll} onConfirm={requestConfirm} />
+          <CategoriesView categories={categories} setCategories={setCategories} onNotify={showToast} onReload={loadAll} onConfirm={requestConfirm} />
         ) : tab === 'financials' ? (
           <FinancialsView orders={orders} stats={stats} />
         ) : (
@@ -775,36 +807,38 @@ function ProductsView({
   }, [page]);
 
   const saveProduct = async () => {
-    if (!draft || pending) return;
+    if (!draft) return;
     if (!draft.sku.trim() || !draft.name.trim()) {
       onNotify('SKU and name are required', 'warning');
       return;
     }
-    setPending('save');
+    const payload = {
+      ...draft,
+      sku: draft.sku.trim(),
+      name: draft.name.trim(),
+      retailPrice: Number(draft.retailPrice) || 0,
+      wholesalePrice: Number(draft.wholesalePrice) || 0,
+      wholesaleMoq: Number(draft.wholesaleMoq) || 1,
+      inventoryCount: Number(draft.inventoryCount) || 0,
+      galleryImages: draft.galleryImages || [],
+    };
+    const isNew = !draft.id;
+    const tempId = `tmp-${Date.now()}`;
+    const previous = items;
+    const optimisticRow = { ...payload, id: isNew ? tempId : draft.id } as Product;
+    setDraft(null);
+    setItems((list) =>
+      isNew ? [optimisticRow, ...list] : list.map((x) => (x.id === optimisticRow.id ? { ...x, ...optimisticRow } : x))
+    );
     try {
-      await adminFetch('/api/admin/product/save', {
-        method: 'POST',
-        body: JSON.stringify({
-          product: {
-            ...draft,
-            sku: draft.sku.trim(),
-            name: draft.name.trim(),
-            retailPrice: Number(draft.retailPrice) || 0,
-            wholesalePrice: Number(draft.wholesalePrice) || 0,
-            wholesaleMoq: Number(draft.wholesaleMoq) || 1,
-            inventoryCount: Number(draft.inventoryCount) || 0,
-            galleryImages: draft.galleryImages || [],
-          },
-        }),
-      });
-      onNotify(`${draft.name} saved`, 'success');
-      setDraft(null);
-      load(page, query);
+      await adminFetch('/api/admin/product/save', { method: 'POST', body: JSON.stringify({ product: payload }) });
+      onNotify(`${payload.name} saved`, 'success');
       onReload();
+      load(page, query);
     } catch (err: any) {
-      onNotify(err.message, 'warning');
-    } finally {
-      setPending(null);
+      setItems(previous);
+      setDraft(payload);
+      onNotify(err.message || 'Save failed. Your changes are still in the form.', 'warning');
     }
   };
 
@@ -812,16 +846,20 @@ function ProductsView({
     onConfirm(
       { title: 'Delete product?', message: `${p.name} (${p.sku}) will be removed. This cannot be undone.`, confirmLabel: 'Delete', danger: true },
       async () => {
-        setPending(`del-${p.id}`);
+        const index = items.findIndex((x) => x.id === p.id);
+        setItems((prev) => prev.filter((x) => x.id !== p.id));
+        setTotal((t) => Math.max(0, t - 1));
         try {
           await adminFetch('/api/admin/product/delete', { method: 'POST', body: JSON.stringify({ id: p.id }) });
-          setItems((prev) => prev.filter((x) => x.id !== p.id));
-          setTotal((t) => Math.max(0, t - 1));
           onNotify(`${p.name} deleted`, 'success');
         } catch (err: any) {
-          onNotify(err.message, 'warning');
-        } finally {
-          setPending(null);
+          setItems((prev) => {
+            const copy = [...prev];
+            copy.splice(Math.max(0, index), 0, p);
+            return copy;
+          });
+          setTotal((t) => t + 1);
+          onNotify(err.message || 'Delete failed. The product was put back.', 'warning');
         }
       }
     );
@@ -986,45 +1024,52 @@ function ProductsView({
 
 function CategoriesView({
   categories,
+  setCategories,
   onNotify,
   onReload,
   onConfirm,
 }: {
   categories: AdminCategory[];
+  setCategories: React.Dispatch<React.SetStateAction<AdminCategory[]>>;
   onNotify: (m: string, t?: 'success' | 'info' | 'warning') => void;
   onReload: () => void;
   onConfirm: (opts: Omit<ConfirmState, 'run'>, run: () => void) => void;
 }) {
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
-  const [adding, setAdding] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editName, setEditName] = useState('');
   const [editDesc, setEditDesc] = useState('');
   const [subDrafts, setSubDrafts] = useState<Record<string, string>>({});
-  const [pending, setPending] = useState<string | null>(null);
+  const [pruning, setPruning] = useState(false);
 
-  const run = async (key: string, fn: () => Promise<any>, ok: string) => {
-    setPending(key);
+  // Show the change at once, send the request, undo it if the request fails, then refresh from the server.
+  const change = async (apply: () => void, rollback: () => void, request: () => Promise<unknown>, ok: string) => {
+    apply();
     try {
-      await fn();
+      await request();
       onNotify(ok, 'success');
       onReload();
-      return true;
     } catch (err: any) {
-      onNotify(err.message, 'warning');
-      return false;
-    } finally {
-      setPending(null);
+      rollback();
+      onNotify(err?.message || 'That did not save. The change was undone.', 'warning');
     }
   };
 
-  const addCategory = async () => {
-    if (!name.trim()) return onNotify('Category name is required', 'warning');
-    setAdding(true);
-    const ok = await run('add', () => adminFetch('/api/admin/categories', { method: 'POST', body: JSON.stringify({ name, description }) }), 'Category added');
-    setAdding(false);
-    if (ok) { setName(''); setDescription(''); }
+  const addCategory = () => {
+    const n = name.trim();
+    if (!n) return onNotify('Category name is required', 'warning');
+    const tempId = `tmp-${Date.now()}`;
+    const temp: AdminCategory = { id: tempId, name: n, slug: n.toLowerCase().replace(/[^a-z0-9]+/g, '-'), description, subcategories: [] };
+    const desc = description;
+    setName('');
+    setDescription('');
+    change(
+      () => setCategories((list) => [...list, temp].sort((a, b) => a.name.localeCompare(b.name))),
+      () => setCategories((list) => list.filter((c) => c.id !== tempId)),
+      () => adminFetch('/api/admin/categories', { method: 'POST', body: JSON.stringify({ name: n, description: desc }) }),
+      'Category added'
+    );
   };
 
   const startEdit = (c: AdminCategory) => {
@@ -1033,43 +1078,97 @@ function CategoriesView({
     setEditDesc(c.description || '');
   };
 
-  const saveEdit = async (c: AdminCategory) => {
-    if (!editName.trim()) return onNotify('Category name is required', 'warning');
-    const ok = await run(
-      `save-${c.id}`,
-      () => adminFetch(`/api/admin/categories/${c.id}`, { method: 'PUT', body: JSON.stringify({ name: editName, description: editDesc }) }),
+  const saveEdit = (c: AdminCategory) => {
+    const n = editName.trim();
+    if (!n) return onNotify('Category name is required', 'warning');
+    const newDesc = editDesc;
+    setEditingId(null);
+    change(
+      () => setCategories((list) => list.map((x) => (x.id === c.id ? { ...x, name: n, description: newDesc } : x))),
+      () => setCategories((list) => list.map((x) => (x.id === c.id ? c : x))),
+      () => adminFetch(`/api/admin/categories/${c.id}`, { method: 'PUT', body: JSON.stringify({ name: n, description: newDesc }) }),
       'Category updated'
     );
-    if (ok) setEditingId(null);
   };
 
   const deleteCategory = (c: AdminCategory) =>
     onConfirm(
       { title: 'Delete category?', message: `"${c.name}" and its subcategories will be removed.`, confirmLabel: 'Delete', danger: true },
-      () => run(`del-${c.id}`, () => adminFetch(`/api/admin/categories/${c.id}`, { method: 'DELETE' }), 'Category deleted')
+      () => {
+        const index = categories.findIndex((x) => x.id === c.id);
+        change(
+          () => setCategories((list) => list.filter((x) => x.id !== c.id)),
+          () =>
+            setCategories((list) => {
+              const copy = [...list];
+              copy.splice(Math.max(0, index), 0, c);
+              return copy;
+            }),
+          () => adminFetch(`/api/admin/categories/${c.id}`, { method: 'DELETE' }),
+          'Category deleted'
+        );
+      }
     );
 
-  const addSub = async (c: AdminCategory) => {
+  const addSub = (c: AdminCategory) => {
     const subName = (subDrafts[c.id] || '').trim();
     if (!subName) return;
-    const ok = await run(
-      `sub-${c.id}`,
+    const tempId = `tmp-${Date.now()}`;
+    setSubDrafts((d) => ({ ...d, [c.id]: '' }));
+    change(
+      () =>
+        setCategories((list) =>
+          list.map((x) => (x.id === c.id ? { ...x, subcategories: [...(x.subcategories || []), { id: tempId, name: subName }] } : x))
+        ),
+      () =>
+        setCategories((list) =>
+          list.map((x) => (x.id === c.id ? { ...x, subcategories: (x.subcategories || []).filter((s) => s.id !== tempId) } : x))
+        ),
       () => adminFetch(`/api/admin/categories/${c.id}/subcategories`, { method: 'POST', body: JSON.stringify({ name: subName }) }),
       'Subcategory added'
     );
-    if (ok) setSubDrafts((d) => ({ ...d, [c.id]: '' }));
   };
 
   const deleteSub = (c: AdminCategory, sc: { id: string; name: string }) =>
     onConfirm(
       { title: 'Delete subcategory?', message: `"${sc.name}" will be removed from ${c.name}.`, confirmLabel: 'Delete', danger: true },
-      () => run(`subdel-${sc.id}`, () => adminFetch(`/api/admin/categories/${c.id}/subcategories/${sc.id}`, { method: 'DELETE' }), 'Subcategory deleted')
+      () => {
+        const index = (c.subcategories || []).findIndex((s) => s.id === sc.id);
+        change(
+          () =>
+            setCategories((list) =>
+              list.map((x) => (x.id === c.id ? { ...x, subcategories: (x.subcategories || []).filter((s) => s.id !== sc.id) } : x))
+            ),
+          () =>
+            setCategories((list) =>
+              list.map((x) => {
+                if (x.id !== c.id) return x;
+                const subs = [...(x.subcategories || [])];
+                subs.splice(Math.max(0, index), 0, sc);
+                return { ...x, subcategories: subs };
+              })
+            ),
+          () => adminFetch(`/api/admin/categories/${c.id}/subcategories/${sc.id}`, { method: 'DELETE' }),
+          'Subcategory deleted'
+        );
+      }
     );
 
   const prune = () =>
     onConfirm(
       { title: 'Remove empty categories?', message: 'Every category with no products will be deleted.', confirmLabel: 'Remove', danger: true },
-      () => run('prune', () => adminFetch('/api/admin/categories/prune-empty', { method: 'POST' }), 'Empty categories removed')
+      async () => {
+        setPruning(true);
+        try {
+          await adminFetch('/api/admin/categories/prune-empty', { method: 'POST' });
+          onNotify('Empty categories removed', 'success');
+          onReload();
+        } catch (err: any) {
+          onNotify(err.message, 'warning');
+        } finally {
+          setPruning(false);
+        }
+      }
     );
 
   return (
@@ -1079,13 +1178,13 @@ function CategoriesView({
         <div className="grid sm:grid-cols-3 gap-3">
           <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Category name" className="px-3 py-2 text-sm border border-slate-300 rounded-lg" />
           <input value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Description (optional)" className="px-3 py-2 text-sm border border-slate-300 rounded-lg" />
-          <button onClick={addCategory} disabled={pending !== null} className="flex items-center justify-center gap-2 px-4 py-2 text-sm font-semibold text-white bg-[#002D5B] hover:bg-[#001f3f] rounded-lg disabled:opacity-50">
-            <ButtonSpinner show={pending === 'add'} /> {adding && pending === 'add' ? 'Adding…' : 'Add category'}
+          <button onClick={addCategory} className="px-4 py-2 text-sm font-semibold text-white bg-[#002D5B] hover:bg-[#001f3f] rounded-lg">
+            Add category
           </button>
         </div>
         <div className="flex justify-end">
-          <button onClick={prune} disabled={pending !== null} className="flex items-center gap-2 text-xs font-semibold text-slate-600 hover:text-slate-900 disabled:opacity-50">
-            <ButtonSpinner show={pending === 'prune'} /> Remove empty categories
+          <button onClick={prune} disabled={pruning} className="flex items-center gap-2 text-xs font-semibold text-slate-600 hover:text-slate-900 disabled:opacity-50">
+            <ButtonSpinner show={pruning} /> {pruning ? 'Removing…' : 'Remove empty categories'}
           </button>
         </div>
       </div>
@@ -1097,7 +1196,7 @@ function CategoriesView({
         <AnimatePresence initial={false}>
           {categories.map((c) => {
             const editing = editingId === c.id;
-            const busy = pending !== null && (pending.endsWith(c.id) || pending === `sub-${c.id}`);
+            const isTemp = c.id.startsWith('tmp-');
             return (
               <motion.div
                 key={c.id}
@@ -1106,17 +1205,15 @@ function CategoriesView({
                 animate={{ opacity: 1, scale: 1 }}
                 exit={{ opacity: 0, scale: 0.96 }}
                 transition={{ duration: 0.2 }}
-                className={`bg-white rounded-xl border p-4 shadow-2xs space-y-3 ${editing ? 'border-[#002D5B]/40 ring-2 ring-[#002D5B]/10' : 'border-slate-200'}`}
+                className={`bg-white rounded-xl border p-4 shadow-2xs space-y-3 ${editing ? 'border-[#002D5B]/40 ring-2 ring-[#002D5B]/10' : 'border-slate-200'} ${isTemp ? 'opacity-70' : ''}`}
               >
                 {editing ? (
                   <div className="space-y-2">
                     <input value={editName} onChange={(e) => setEditName(e.target.value)} className="w-full px-2.5 py-1.5 text-sm font-semibold border border-slate-300 rounded-lg" aria-label="Category name" />
                     <input value={editDesc} onChange={(e) => setEditDesc(e.target.value)} placeholder="Description" className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg" aria-label="Category description" />
                     <div className="flex gap-2 justify-end">
-                      <button onClick={() => setEditingId(null)} disabled={pending !== null} className="px-3 py-1.5 text-xs font-semibold border border-slate-300 rounded-lg disabled:opacity-40">Cancel</button>
-                      <button onClick={() => saveEdit(c)} disabled={pending !== null} className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#002D5B] hover:bg-[#001f3f] rounded-lg disabled:opacity-50">
-                        <ButtonSpinner show={pending === `save-${c.id}`} /> {pending === `save-${c.id}` ? 'Saving…' : 'Save'}
-                      </button>
+                      <button onClick={() => setEditingId(null)} className="px-3 py-1.5 text-xs font-semibold border border-slate-300 rounded-lg">Cancel</button>
+                      <button onClick={() => saveEdit(c)} className="px-3 py-1.5 text-xs font-semibold text-white bg-[#002D5B] hover:bg-[#001f3f] rounded-lg">Save</button>
                     </div>
                   </div>
                 ) : (
@@ -1127,10 +1224,8 @@ function CategoriesView({
                       {c.description && <p className="text-xs text-slate-600 mt-1">{c.description}</p>}
                     </div>
                     <div className="flex shrink-0">
-                      <button onClick={() => startEdit(c)} disabled={pending !== null} className="px-2 py-1 text-xs font-semibold text-[#002D5B] hover:bg-[#002D5B]/10 rounded disabled:opacity-40">Edit</button>
-                      <button onClick={() => deleteCategory(c)} disabled={pending !== null} className="flex items-center gap-1 px-2 py-1 text-xs font-semibold text-rose-700 hover:bg-rose-50 rounded disabled:opacity-40">
-                        <ButtonSpinner show={pending === `del-${c.id}`} /> {pending === `del-${c.id}` ? 'Deleting…' : 'Delete'}
-                      </button>
+                      <button onClick={() => startEdit(c)} disabled={isTemp} className="px-2 py-1 text-xs font-semibold text-[#002D5B] hover:bg-[#002D5B]/10 rounded disabled:opacity-40">Edit</button>
+                      <button onClick={() => deleteCategory(c)} disabled={isTemp} className="px-2 py-1 text-xs font-semibold text-rose-700 hover:bg-rose-50 rounded disabled:opacity-40">Delete</button>
                     </div>
                   </div>
                 )}
@@ -1147,9 +1242,7 @@ function CategoriesView({
                         className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#002D5B]/10 text-[#002D5B] text-[11px] font-semibold"
                       >
                         {sc.name}
-                        <button onClick={() => deleteSub(c, sc)} disabled={pending !== null} className="text-rose-700 hover:text-rose-900 disabled:opacity-40" aria-label={`Delete ${sc.name}`}>
-                          {pending === `subdel-${sc.id}` ? '…' : '×'}
-                        </button>
+                        <button onClick={() => deleteSub(c, sc)} className="text-rose-700 hover:text-rose-900" aria-label={`Delete ${sc.name}`}>×</button>
                       </motion.span>
                     ))}
                   </AnimatePresence>
@@ -1158,12 +1251,13 @@ function CategoriesView({
                   <input
                     value={subDrafts[c.id] || ''}
                     onChange={(e) => setSubDrafts((d) => ({ ...d, [c.id]: e.target.value }))}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') addSub(c);
+                    }}
                     placeholder="New subcategory"
                     className="flex-1 px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg"
                   />
-                  <button onClick={() => addSub(c)} disabled={pending !== null || busy} className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-50">
-                    <ButtonSpinner show={pending === `sub-${c.id}`} /> {pending === `sub-${c.id}` ? 'Adding…' : 'Add'}
-                  </button>
+                  <button onClick={() => addSub(c)} className="px-3 py-1.5 text-xs font-semibold border border-slate-300 rounded-lg hover:bg-slate-50">Add</button>
                 </div>
               </motion.div>
             );
