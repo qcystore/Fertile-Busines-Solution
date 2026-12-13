@@ -21,6 +21,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, index = 0 }) 
 
   const handleAdd = (e: React.MouseEvent) => {
     e.stopPropagation();
+    if (justAdded) return;
     addToQuote(product, minimumQty);
     setJustAdded(true);
     setTimeout(() => setJustAdded(false), 1500);
@@ -166,7 +167,9 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, index = 0 }) 
                 id={`add-to-quote-btn-${product.id}`}
                 type="button"
                 onClick={handleAdd}
-                className={`flex-1 py-1.5 px-2 sm:px-2.5 rounded-lg text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1 sm:gap-1.5 transition-all shadow-2xs ${
+                disabled={justAdded}
+                aria-busy={justAdded}
+                className={`flex-1 py-1.5 px-2 sm:px-2.5 disabled:cursor-default rounded-lg text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1 sm:gap-1.5 transition-all shadow-2xs ${
                   justAdded
                     ? 'bg-emerald-600 text-white'
                     : 'bg-slate-900 hover:bg-amber-500 hover:text-slate-950 text-white'
