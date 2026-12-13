@@ -2949,6 +2949,38 @@ app.patch('/api/admin/orders/:id/status', requireAdmin, async (req, res) => {
   }
 });
 
+// Admin permanently deletes an order and its line items
+app.delete('/api/admin/orders/:id', requireAdmin, async (req, res) => {
+  const adminClient = getAdminSupabase();
+  if (!adminClient) {
+    return res.status(500).json({ error: 'Supabase service role client not configured' });
+  }
+
+  try {
+    const orderId = String(req.params.id || '').trim();
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(orderId)) {
+      return res.status(400).json({ error: 'Valid order ID is required.' });
+    }
+
+    const { error: itemsErr } = await adminClient.from('quote_items').delete().eq('quote_id', orderId);
+    if (itemsErr) throw itemsErr;
+
+    const { data: deleted, error: orderErr } = await adminClient
+      .from('quote_requests')
+      .delete()
+      .eq('id', orderId)
+      .select('id');
+    if (orderErr) throw orderErr;
+    if (!deleted || deleted.length === 0) {
+      return res.status(404).json({ error: 'Order not found.' });
+    }
+
+    return res.json({ success: true, id: orderId });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'Failed to delete order' });
+  }
+});
+
 // Return clean JSON 404 for unknown /api/* routes (pass through non-/api routes when mounted in server.ts)
 app.use('/api', (_req, res) => {
   res.status(404).json({ error: 'API endpoint not found' });

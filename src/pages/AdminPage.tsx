@@ -927,6 +927,7 @@ export const AdminPage: React.FC = () => {
   const [quoteStatusFilter, setQuoteStatusFilter] = useState<string>('all');
   const [adminOrderSearch, setAdminOrderSearch] = useState('');
   const [updatingOrderId, setUpdatingOrderId] = useState<string | null>(null);
+  const [deletingOrderId, setDeletingOrderId] = useState<string | null>(null);
   const [orderNoteDrafts, setOrderNoteDrafts] = useState<Record<string, string>>({});
 
   const fetchAdminOrders = async () => {
@@ -967,6 +968,29 @@ export const AdminPage: React.FC = () => {
       fetchAdminOrders();
     }
   }, [isAuthorizedAdmin, activeTab]);
+
+  const handleDeleteOrder = async (order: QuoteRequest) => {
+    const confirmed = window.confirm(
+      `Permanently delete order ${order.referenceNumber}? Its items will be removed too. This cannot be undone.`
+    );
+    if (!confirmed) return;
+    setDeletingOrderId(order.id);
+    try {
+      const headers = await getAdminAuthHeaders();
+      const res = await fetch(`/api/admin/orders/${encodeURIComponent(order.id)}`, { method: 'DELETE', headers });
+      const data = await parseApiResponse(res);
+      if (res.ok && data.success) {
+        setAdminOrders((prev) => prev.filter((o) => o.id !== order.id));
+        showToast(`Order ${order.referenceNumber} deleted`, 'success');
+      } else {
+        showToast(data.error || 'Failed to delete order', 'warning');
+      }
+    } catch (err: any) {
+      showToast(err?.message || 'Failed to delete order', 'warning');
+    } finally {
+      setDeletingOrderId(null);
+    }
+  };
 
   const handleUpdateOrderStatus = async (
     orderId: string,
@@ -3477,108 +3501,129 @@ export const AdminPage: React.FC = () => {
                 filteredQuotes.map((quote) => {
                   const statusMeta = getOrderStatusMeta(quote.status);
                   const paymentMeta = getPaymentStatusMeta(quote.paymentStatus);
-                  const isBusy = updatingOrderId === quote.id;
+                  const isBusy = updatingOrderId === quote.id || deletingOrderId === quote.id;
                   const noteDraft = orderNoteDrafts[quote.id] ?? quote.adminNote ?? '';
                   const noteChanged = noteDraft !== (quote.adminNote || '');
+                  const showEmail = quote.email && !quote.email.endsWith('no-email@fertilebusiness.com');
 
                   return (
-                    <div key={quote.id} className="bg-white rounded-xl border border-slate-200/90 p-4 sm:p-5 shadow-2xs space-y-3.5">
-                      <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2 border-b border-slate-100 pb-3">
-                        <div className="space-y-1">
+                    <article key={quote.id} className="bg-white rounded-xl border border-slate-200 shadow-2xs overflow-hidden">
+                      {/* Header: reference, status, total */}
+                      <header className="flex flex-col md:flex-row md:items-center md:justify-between gap-3 px-4 py-3 bg-slate-50 border-b border-slate-200">
+                        <div className="min-w-0 space-y-1">
                           <div className="flex flex-wrap items-center gap-2">
                             <span className="font-mono font-bold text-slate-900 text-sm">{quote.referenceNumber}</span>
-                            <span className={`px-2 py-0.5 rounded-md text-[11px] font-bold inline-flex items-center gap-1 ${statusMeta.badgeClass}`}>
-                              {quote.status === 'delivered' ? (
-                                <PackageCheck className="w-3 h-3" />
-                              ) : quote.status === 'dispatched' ? (
-                                <Truck className="w-3 h-3" />
-                              ) : quote.status === 'paid' ? (
-                                <CreditCard className="w-3 h-3" />
-                              ) : quote.status === 'cancelled' ? (
-                                <XCircle className="w-3 h-3" />
-                              ) : quote.status === 'pending_review' ? (
-                                <Clock className="w-3 h-3" />
-                              ) : (
-                                <CheckCircle2 className="w-3 h-3" />
-                              )}
-                              <span>{statusMeta.label}</span>
+                            <span className={`px-2 py-0.5 rounded-md text-[11px] font-bold ${statusMeta.badgeClass}`}>
+                              {statusMeta.label}
                             </span>
-                            <span className={`px-2 py-0.5 rounded-md text-[11px] font-semibold inline-flex items-center gap-1 ${paymentMeta.className}`}>
-                              <CreditCard className="w-3 h-3" />
-                              <span>Payment: {paymentMeta.label}</span>
+                            <span className={`px-2 py-0.5 rounded-md text-[11px] font-semibold ${paymentMeta.className}`}>
+                              Payment: {paymentMeta.label}
                             </span>
                           </div>
-                          <div className="text-xs text-slate-500">
-                            Placed on {new Date(quote.createdAt).toLocaleString()} by{' '}
-                            <strong className="text-slate-800">{quote.contactName}</strong>
-                            {quote.companyName ? ` (${quote.companyName})` : ''}
-                            {quote.email && !quote.email.endsWith('no-email@fertilebusiness.com') ? ` • ${quote.email}` : ''}
+                          <div className="text-xs text-slate-500 truncate">
+                            {new Date(quote.createdAt).toLocaleString()} · {quote.contactName}
+                            {quote.companyName && quote.companyName !== quote.contactName ? ` · ${quote.companyName}` : ''}
                           </div>
                         </div>
-
-                        <div className="text-left sm:text-right shrink-0">
-                          <div className="text-xs text-slate-500">Order Total</div>
-                          <div className="text-lg font-black text-slate-900 tabular-nums">
-                            GH₵ {(quote.estimatedTotal || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}
-                          </div>
-                        </div>
-                      </div>
-
-                      {/* Jobsite & Customer Details */}
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs text-slate-600 bg-slate-50 p-3 rounded-lg">
-                        <div>
-                          <span className="font-semibold text-slate-700">Delivery / Depot:</span> {quote.jobsiteAddress}, {quote.city}
-                        </div>
-                        <div>
-                          <span className="font-semibold text-slate-700">Phone:</span> {quote.phone}
-                        </div>
-                        <div>
-                          <span className="font-semibold text-slate-700">Payment Method:</span> {quote.paymentTermsRequested}
-                        </div>
-                        {quote.specialInstructions && (
-                          <div className="sm:col-span-3 text-slate-700 pt-1 border-t border-slate-200/70">
-                            <span className="font-semibold text-slate-800">Customer Note:</span> {quote.specialInstructions}
-                          </div>
-                        )}
-                      </div>
-
-                      {/* Line Items */}
-                      <div>
-                        <div className="text-xs font-bold text-slate-700 mb-1.5">Items ({quote.items.length})</div>
-                        <div className="divide-y divide-slate-100 border border-slate-100 rounded-lg overflow-hidden">
-                          {quote.items.map((item, idx) => (
-                            <div key={idx} className="p-2.5 flex items-center justify-between text-xs hover:bg-slate-50">
-                              <div>
-                                <span className="font-semibold text-slate-900">{item.product.name}</span>
-                                <span className="font-mono text-slate-500 text-[11px] ml-2">({item.product.sku})</span>
-                                {item.targetPriceNote && (
-                                  <div className="text-[11px] text-amber-800 mt-0.5">Note: "{item.targetPriceNote}"</div>
-                                )}
-                              </div>
-                              <div className="text-right shrink-0 tabular-nums">
-                                <span className="font-bold text-slate-800">{item.quantity} units</span> @ GH₵ {item.unitPrice.toFixed(2)}
-                              </div>
+                        <div className="flex items-center justify-between md:justify-end gap-4 shrink-0">
+                          <div className="text-right">
+                            <div className="text-[11px] uppercase tracking-wide text-slate-500">Order total</div>
+                            <div className="text-lg font-black text-slate-900 tabular-nums">
+                              GH₵ {(quote.estimatedTotal || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}
                             </div>
-                          ))}
+                          </div>
                         </div>
+                      </header>
+
+                      <div className="p-4 grid grid-cols-1 lg:grid-cols-3 gap-5">
+                        {/* Customer & delivery */}
+                        <section className="space-y-2.5">
+                          <h4 className="text-[11px] font-bold uppercase tracking-wide text-slate-500">Customer &amp; delivery</h4>
+                          <dl className="space-y-1.5 text-xs">
+                            <div>
+                              <dt className="text-slate-500">Contact</dt>
+                              <dd className="font-semibold text-slate-900">{quote.contactName}</dd>
+                            </div>
+                            {showEmail && (
+                              <div>
+                                <dt className="text-slate-500">Email</dt>
+                                <dd className="text-slate-900 break-all">{quote.email}</dd>
+                              </div>
+                            )}
+                            <div>
+                              <dt className="text-slate-500">Phone</dt>
+                              <dd className="text-slate-900">{quote.phone}</dd>
+                            </div>
+                            <div>
+                              <dt className="text-slate-500">Deliver to</dt>
+                              <dd className="text-slate-900">
+                                {quote.jobsiteAddress}
+                                {quote.city ? `, ${quote.city}` : ''}
+                              </dd>
+                            </div>
+                            <div>
+                              <dt className="text-slate-500">Payment terms</dt>
+                              <dd className="text-slate-900">{quote.paymentTermsRequested}</dd>
+                            </div>
+                          </dl>
+                          {quote.specialInstructions && (
+                            <p className="text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-lg p-2.5">
+                              <span className="font-bold">Customer note:</span> {quote.specialInstructions}
+                            </p>
+                          )}
+                        </section>
+
+                        {/* Items */}
+                        <section className="lg:col-span-2 space-y-2.5">
+                          <h4 className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
+                            Items ({quote.items.length})
+                          </h4>
+                          <div className="border border-slate-200 rounded-lg overflow-x-auto">
+                            <table className="w-full text-xs">
+                              <thead className="bg-slate-50 text-slate-500">
+                                <tr>
+                                  <th className="text-left font-semibold px-3 py-2">Product</th>
+                                  <th className="text-right font-semibold px-3 py-2">Qty</th>
+                                  <th className="text-right font-semibold px-3 py-2">Unit</th>
+                                  <th className="text-right font-semibold px-3 py-2">Line total</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-slate-100">
+                                {quote.items.map((item, idx) => (
+                                  <tr key={idx}>
+                                    <td className="px-3 py-2">
+                                      <div className="font-semibold text-slate-900">{item.product.name}</div>
+                                      <div className="font-mono text-[11px] text-slate-500">{item.product.sku}</div>
+                                      {item.targetPriceNote && (
+                                        <div className="text-[11px] text-amber-800 mt-0.5">Target price: "{item.targetPriceNote}"</div>
+                                      )}
+                                    </td>
+                                    <td className="px-3 py-2 text-right tabular-nums">{item.quantity}</td>
+                                    <td className="px-3 py-2 text-right tabular-nums">GH₵ {item.unitPrice.toFixed(2)}</td>
+                                    <td className="px-3 py-2 text-right font-semibold text-slate-900 tabular-nums">
+                                      GH₵ {(item.quantity * item.unitPrice).toFixed(2)}
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        </section>
                       </div>
 
-                      {/* Admin Status, Payment & Quick Confirmation Controls */}
-                      <div className="pt-2 border-t border-slate-100 space-y-3">
-                        <div className="flex flex-wrap items-center justify-between gap-2.5">
-                          {/* Quick Action Buttons */}
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            {quote.status === 'pending_review' || quote.status === 'engineer_assigned' || quote.status === 'quote_ready' ? (
+                      {/* Actions */}
+                      <footer className="px-4 py-3 bg-slate-50 border-t border-slate-200 space-y-3">
+                        <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+                          <div className="flex flex-wrap items-center gap-2">
+                            {(quote.status === 'pending_review' || quote.status === 'engineer_assigned' || quote.status === 'quote_ready') && (
                               <button
                                 disabled={isBusy}
                                 onClick={() => handleUpdateOrderStatus(quote.id, { status: 'confirmed' })}
-                                className="px-3 py-1.5 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors flex items-center gap-1.5 shadow-2xs disabled:opacity-50"
+                                className="px-3 py-1.5 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-lg disabled:opacity-50"
                               >
-                                {isBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
-                                <span>Confirm Order</span>
+                                Confirm order
                               </button>
-                            ) : null}
-
+                            )}
                             {quote.paymentStatus !== 'paid' && quote.status !== 'cancelled' && (
                               <button
                                 disabled={isBusy}
@@ -3588,98 +3633,89 @@ export const AdminPage: React.FC = () => {
                                     paymentStatus: 'paid',
                                   })
                                 }
-                                className="px-3 py-1.5 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors flex items-center gap-1.5 shadow-2xs disabled:opacity-50"
+                                className="px-3 py-1.5 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg disabled:opacity-50"
                               >
-                                <CreditCard className="w-3.5 h-3.5" />
-                                <span>Mark Paid</span>
+                                Mark paid
                               </button>
                             )}
-
                             {quote.status !== 'dispatched' && quote.status !== 'delivered' && quote.status !== 'cancelled' && (
                               <button
                                 disabled={isBusy}
                                 onClick={() => handleUpdateOrderStatus(quote.id, { status: 'dispatched' })}
-                                className="px-3 py-1.5 text-xs font-bold text-slate-950 bg-amber-500 hover:bg-amber-400 rounded-lg transition-colors flex items-center gap-1.5 shadow-2xs disabled:opacity-50"
+                                className="px-3 py-1.5 text-xs font-bold text-slate-950 bg-amber-500 hover:bg-amber-400 rounded-lg disabled:opacity-50"
                               >
-                                <Truck className="w-3.5 h-3.5" />
-                                <span>Mark Dispatched</span>
+                                Mark dispatched
                               </button>
                             )}
-
                             {quote.status !== 'delivered' && quote.status !== 'cancelled' && (
                               <button
                                 disabled={isBusy}
                                 onClick={() => handleUpdateOrderStatus(quote.id, { status: 'delivered' })}
-                                className="px-3 py-1.5 text-xs font-bold text-emerald-900 bg-emerald-100 hover:bg-emerald-200 border border-emerald-300 rounded-lg transition-colors flex items-center gap-1.5 disabled:opacity-50"
+                                className="px-3 py-1.5 text-xs font-bold text-emerald-900 bg-emerald-100 hover:bg-emerald-200 border border-emerald-300 rounded-lg disabled:opacity-50"
                               >
-                                <PackageCheck className="w-3.5 h-3.5" />
-                                <span>Mark Delivered</span>
+                                Mark delivered
                               </button>
                             )}
                           </div>
 
-                          {/* Full Status & Payment Selectors */}
                           <div className="flex flex-wrap items-center gap-2">
                             <label className="flex items-center gap-1.5 text-xs text-slate-600">
-                              <span className="font-semibold">Status:</span>
+                              <span className="font-semibold">Status</span>
                               <select
                                 disabled={isBusy}
                                 value={quote.status}
-                                onChange={(e) =>
-                                  handleUpdateOrderStatus(quote.id, { status: e.target.value as QuoteStatus })
-                                }
+                                onChange={(e) => handleUpdateOrderStatus(quote.id, { status: e.target.value as QuoteStatus })}
                                 className="px-2.5 py-1.5 text-xs font-semibold text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-500/40"
                               >
                                 {ORDER_STATUS_LIST.map((st) => (
-                                  <option key={st.value} value={st.value}>
-                                    {st.label}
-                                  </option>
+                                  <option key={st.value} value={st.value}>{st.label}</option>
                                 ))}
                               </select>
                             </label>
-
                             <label className="flex items-center gap-1.5 text-xs text-slate-600">
-                              <span className="font-semibold">Payment:</span>
+                              <span className="font-semibold">Payment</span>
                               <select
                                 disabled={isBusy}
                                 value={quote.paymentStatus || 'unpaid'}
-                                onChange={(e) =>
-                                  handleUpdateOrderStatus(quote.id, { paymentStatus: e.target.value as PaymentStatus })
-                                }
+                                onChange={(e) => handleUpdateOrderStatus(quote.id, { paymentStatus: e.target.value as PaymentStatus })}
                                 className="px-2.5 py-1.5 text-xs font-semibold text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-500/40"
                               >
                                 {PAYMENT_STATUS_LIST.map((pm) => (
-                                  <option key={pm.value} value={pm.value}>
-                                    {pm.label}
-                                  </option>
+                                  <option key={pm.value} value={pm.value}>{pm.label}</option>
                                 ))}
                               </select>
                             </label>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => handleDeleteOrder(quote)}
+                              className="px-3 py-1.5 text-xs font-bold text-rose-700 bg-white hover:bg-rose-50 border border-rose-200 rounded-lg flex items-center gap-1.5 disabled:opacity-50"
+                            >
+                              {deletingOrderId === quote.id ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
+                              <span>Delete</span>
+                            </button>
                           </div>
                         </div>
 
-                        {/* Customer-visible Admin Update Note */}
-                        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                        <div className="flex flex-col sm:flex-row gap-2">
                           <input
                             type="text"
                             value={noteDraft}
-                            onChange={(e) =>
-                              setOrderNoteDrafts((prev) => ({ ...prev, [quote.id]: e.target.value }))
-                            }
-                            placeholder="Add dispatch, payment, or delivery update visible to customer..."
-                            className="flex-1 px-3 py-1.5 text-xs border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-500/40"
+                            onChange={(e) => setOrderNoteDrafts((prev) => ({ ...prev, [quote.id]: e.target.value }))}
+                            placeholder="Update visible to the customer (dispatch, payment, or delivery)..."
+                            className="flex-1 px-3 py-1.5 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-500/40"
                           />
                           <button
                             type="button"
                             disabled={isBusy || !noteChanged}
                             onClick={() => handleUpdateOrderStatus(quote.id, { adminNote: noteDraft })}
-                            className="px-3 py-1.5 text-xs font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-lg transition-colors disabled:opacity-40 whitespace-nowrap"
+                            className="px-3 py-1.5 text-xs font-semibold text-slate-800 bg-white hover:bg-slate-100 border border-slate-200 rounded-lg disabled:opacity-40 whitespace-nowrap"
                           >
-                            Save Customer Note
+                            Save note
                           </button>
                         </div>
-                      </div>
-                    </div>
+                      </footer>
+                    </article>
                   );
                 })
               )}
