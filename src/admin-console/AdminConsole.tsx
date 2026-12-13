@@ -282,12 +282,15 @@ export default function AdminConsole() {
   };
 
   return (
-    <div className="min-h-[100dvh] bg-[#F0F2F5] text-slate-900 flex flex-col md:flex-row">
+    <div className="min-h-[100dvh] bg-[#F5F6FA] text-slate-900 flex flex-col md:flex-row">
       {/* Sidebar */}
-      <aside className="md:w-60 shrink-0 bg-[#002D5B] text-blue-100/80 flex md:flex-col">
-        <div className="hidden md:flex items-center gap-2 px-5 h-16 border-b border-white/10">
-          <span className="font-black text-white tracking-tight">FERTILE</span>
-          <span className="text-[10px] font-bold uppercase bg-amber-500 text-slate-950 px-1.5 py-0.5 rounded">Admin</span>
+      <aside className="md:w-60 shrink-0 bg-white border-b md:border-b-0 md:border-r border-slate-200 flex md:flex-col">
+        <div className="hidden md:flex items-center gap-2.5 px-5 h-16">
+          <span className="w-8 h-8 rounded-lg bg-[#002D5B] text-amber-400 font-black flex items-center justify-center">F</span>
+          <div className="leading-tight">
+            <div className="font-bold text-slate-900">Fertile</div>
+            <div className="text-[10px] uppercase tracking-wide text-slate-500">Admin console</div>
+          </div>
         </div>
         <nav className="flex md:flex-col gap-1 p-2 md:p-3 overflow-x-auto flex-1">
           {NAV.map((item) => {
@@ -297,40 +300,54 @@ export default function AdminConsole() {
               <button
                 key={item.id}
                 onClick={() => setTab(item.id)}
-                className={`flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm whitespace-nowrap transition-colors ${
-                  active ? 'bg-white/10 text-white font-semibold' : 'hover:bg-white/5 text-blue-100/70'
+                className={`relative flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm whitespace-nowrap transition-colors ${
+                  active ? 'bg-[#002D5B]/8 text-[#002D5B] font-semibold' : 'text-slate-600 hover:bg-slate-100'
                 }`}
               >
-                <Icon className={`w-4 h-4 ${active ? 'text-amber-400' : ''}`} />
+                <Icon className={`w-4 h-4 ${active ? 'text-[#002D5B]' : 'text-slate-400'}`} />
                 {item.label}
+                {active && <span className="absolute left-0 top-1.5 bottom-1.5 w-1 rounded-r bg-amber-500" />}
               </button>
             );
           })}
         </nav>
-        <div className="hidden md:block p-3 border-t border-white/10 space-y-2">
-          <div className="px-3 text-xs text-slate-400 truncate">{currentUser?.email || 'Signed in'}</div>
-          <button onClick={() => navigateTo('catalog')} className="w-full flex items-center gap-2 px-3 py-2 rounded-lg text-sm hover:bg-white/5">
-            <LogOut className="w-4 h-4" /> Back to store
-          </button>
+        <div className="hidden md:block p-3 space-y-3">
+          <div className="rounded-xl bg-[#002D5B] p-4 text-white">
+            <div className="text-sm font-semibold">Signed in</div>
+            <div className="text-xs text-blue-100/80 truncate mt-0.5">{currentUser?.email || 'Admin'}</div>
+            <button onClick={() => navigateTo('catalog')} className="mt-3 w-full flex items-center justify-center gap-2 px-3 py-2 rounded-lg text-xs font-semibold bg-amber-500 text-slate-950 hover:bg-amber-400">
+              <LogOut className="w-3.5 h-3.5" /> Back to store
+            </button>
+          </div>
         </div>
       </aside>
 
       {/* Main */}
-      <main className="flex-1 min-w-0 p-4 md:p-8 space-y-6">
-        <header className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h1 className="text-xl font-bold text-slate-900">{NAV.find((n) => n.id === tab)?.label}</h1>
-            <p className="text-xs text-slate-500">Fertile Business admin console</p>
+      <div className="flex-1 min-w-0">
+        <div className="sticky top-0 z-10 bg-white/90 backdrop-blur border-b border-slate-200 px-4 md:px-8 h-16 flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <h1 className="text-lg font-bold text-slate-900 truncate">{NAV.find((n) => n.id === tab)?.label}</h1>
+            <p className="text-xs text-slate-500 truncate">Fertile Business · live data</p>
           </div>
-          <button
-            onClick={loadAll}
-            disabled={loading}
-            className="flex items-center gap-1.5 px-3 py-2 text-xs font-semibold bg-white border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-50"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} /> Refresh
-          </button>
-        </header>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              onClick={exportCsv}
+              disabled={orders.length === 0}
+              className="hidden sm:flex items-center gap-1.5 px-3 py-2 text-xs font-semibold bg-white border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-50"
+            >
+              <Download className="w-3.5 h-3.5" /> Export orders
+            </button>
+            <button
+              onClick={loadAll}
+              disabled={loading}
+              className="flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-[#002D5B] hover:bg-[#001f3f] rounded-lg disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} /> Refresh
+            </button>
+          </div>
+        </div>
 
+        <main className="p-4 md:p-8 space-y-6">
         <AnimatePresence mode="wait">
         <motion.div key={tab} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -6 }} transition={{ duration: 0.18 }} className="space-y-6">
         {loadError && (
@@ -360,59 +377,216 @@ export default function AdminConsole() {
         )}
         </motion.div>
         </AnimatePresence>
-      </main>
+        </main>
+      </div>
       <ConfirmDialog state={confirmState} onCancel={() => setConfirmState(null)} onConfirm={acceptConfirm} />
     </div>
   );
 }
 
-function Card({ title, value, hint }: { title: string; value: string; hint?: string }) {
+function KpiCard({ title, value, hint, icon: Icon, tone }: { title: string; value: string; hint: string; icon: React.ElementType; tone: string }) {
   return (
     <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-2xs">
-      <div className="text-[11px] uppercase tracking-wide text-[#002D5B]/70 font-semibold">{title}</div>
-      <div className="text-2xl font-bold text-slate-900 tabular-nums mt-1">{value}</div>
-      {hint && <div className="text-xs text-slate-500 mt-1">{hint}</div>}
+      <div className="flex items-center justify-between">
+        <span className="text-sm font-medium text-slate-600">{title}</span>
+        <span className={`w-7 h-7 rounded-md flex items-center justify-center ${tone}`}>
+          <Icon className="w-3.5 h-3.5" />
+        </span>
+      </div>
+      <div className="text-2xl font-bold text-slate-900 tabular-nums mt-3">{value}</div>
+      <div className="text-xs text-slate-500 mt-1">{hint}</div>
     </div>
+  );
+}
+
+function Panel({ title, action, children, className = '' }: { title: string; action?: React.ReactNode; children: React.ReactNode; className?: string }) {
+  return (
+    <section className={`bg-white rounded-xl border border-slate-200 shadow-2xs p-4 ${className}`}>
+      <div className="flex items-center justify-between mb-3">
+        <h2 className="font-semibold text-slate-900">{title}</h2>
+        {action}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+// Orders per day and their value for the last 30 days, computed from the real order list.
+function dailySeries(orders: QuoteRequest[], days = 30) {
+  const buckets: { label: string; count: number; value: number }[] = [];
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  for (let i = days - 1; i >= 0; i--) {
+    const d = new Date(today);
+    d.setDate(today.getDate() - i);
+    buckets.push({ label: d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }), count: 0, value: 0 });
+  }
+  const start = new Date(today);
+  start.setDate(today.getDate() - (days - 1));
+  orders.forEach((o) => {
+    const d = new Date(o.createdAt);
+    d.setHours(0, 0, 0, 0);
+    const idx = Math.round((+d - +start) / 86400000);
+    if (idx >= 0 && idx < days) {
+      buckets[idx].count += 1;
+      buckets[idx].value += o.estimatedTotal || 0;
+    }
+  });
+  return buckets;
+}
+
+function OrdersAreaChart({ data }: { data: { label: string; count: number; value: number }[] }) {
+  const W = 640;
+  const H = 220;
+  const pad = { t: 12, r: 8, b: 24, l: 44 };
+  const max = Math.max(1, ...data.map((d) => d.value));
+  const x = (i: number) => pad.l + (i / Math.max(1, data.length - 1)) * (W - pad.l - pad.r);
+  const y = (v: number) => pad.t + (1 - v / max) * (H - pad.t - pad.b);
+  const line = data.map((d, i) => `${i === 0 ? 'M' : 'L'}${x(i).toFixed(1)},${y(d.value).toFixed(1)}`).join(' ');
+  const area = `${line} L${x(data.length - 1).toFixed(1)},${H - pad.b} L${x(0).toFixed(1)},${H - pad.b} Z`;
+  const ticks = [0, 0.5, 1].map((t) => max * t);
+  return (
+    <svg viewBox={`0 0 ${W} ${H}`} className="w-full h-56" role="img" aria-label="Order value over the last 30 days">
+      {ticks.map((t) => (
+        <g key={t}>
+          <line x1={pad.l} x2={W - pad.r} y1={y(t)} y2={y(t)} stroke="#e2e8f0" strokeDasharray="3 4" />
+          <text x={pad.l - 6} y={y(t) + 3} textAnchor="end" className="fill-slate-400" fontSize="10">
+            {t >= 1000 ? `${Math.round(t / 1000)}k` : Math.round(t)}
+          </text>
+        </g>
+      ))}
+      <path d={area} fill="#002D5B" fillOpacity="0.08" />
+      <path d={line} fill="none" stroke="#002D5B" strokeWidth="2" strokeLinejoin="round" />
+      {data.map((d, i) =>
+        d.value > 0 ? <circle key={i} cx={x(i)} cy={y(d.value)} r="3" fill="#F59E0B"><title>{`${d.label}: ${ghs(d.value)} (${d.count} orders)`}</title></circle> : null
+      )}
+      {data.map((d, i) =>
+        i % 5 === 0 || i === data.length - 1 ? (
+          <text key={`l${i}`} x={x(i)} y={H - 6} textAnchor="middle" className="fill-slate-400" fontSize="10">{d.label}</text>
+        ) : null
+      )}
+    </svg>
   );
 }
 
 function HomeView({ stats, orders, onOpenOrders }: { stats: any; orders: QuoteRequest[]; onOpenOrders: () => void }) {
   const recent = [...orders].sort((a, b) => +new Date(b.createdAt) - +new Date(a.createdAt)).slice(0, 6);
+  const series = useMemo(() => dailySeries(orders), [orders]);
+  const monthValue = series.reduce((s, d) => s + d.value, 0);
+  const monthCount = series.reduce((s, d) => s + d.count, 0);
+  const byStatus = ORDER_STATUS_LIST.map((s) => ({
+    label: s.label,
+    count: orders.filter((o) => o.status === s.value).length,
+  })).filter((s) => s.count > 0);
+  const maxStatus = Math.max(1, ...byStatus.map((s) => s.count));
+  const retail = orders.filter((o) => o.userMode !== 'wholesale').length;
+  const wholesale = orders.length - retail;
+  const paidPct = orders.length ? Math.round((stats.paidCount / orders.length) * 100) : 0;
+
   return (
-    <div className="space-y-6">
-      <div className="grid grid-cols-2 xl:grid-cols-4 gap-3">
-        <Card title="Total orders" value={String(stats.total)} hint={`${stats.pending} awaiting confirmation`} />
-        <Card title="Ready to fulfil" value={String(stats.dispatchPending)} hint="Confirmed or paid, not yet dispatched" />
-        <Card title="Paid revenue" value={ghs(stats.revenuePaid)} hint={`${stats.paidCount} paid orders`} />
-        <Card title="Outstanding" value={ghs(stats.outstanding)} hint={`${stats.unpaidCount} unpaid orders`} />
+    <div className="space-y-4">
+      <div className="grid grid-cols-2 xl:grid-cols-4 gap-4">
+        <KpiCard title="Total orders" value={String(stats.total)} hint={`${stats.pending} awaiting confirmation`} icon={ClipboardList} tone="bg-blue-50 text-blue-700" />
+        <KpiCard title="Ready to fulfil" value={String(stats.dispatchPending)} hint="Confirmed or paid, not yet dispatched" icon={Package} tone="bg-amber-50 text-amber-700" />
+        <KpiCard title="Paid revenue" value={ghs(stats.revenuePaid)} hint={`${stats.paidCount} paid orders`} icon={Wallet} tone="bg-emerald-50 text-emerald-700" />
+        <KpiCard title="Outstanding" value={ghs(stats.outstanding)} hint={`${stats.unpaidCount} unpaid orders`} icon={BadgeCheck} tone="bg-rose-50 text-rose-700" />
       </div>
-      <section className="bg-white rounded-xl border border-slate-200 shadow-2xs">
-        <div className="flex items-center justify-between px-4 py-3 border-b border-slate-200">
-          <h2 className="font-semibold text-slate-900">Recent orders</h2>
-          <button onClick={onOpenOrders} className="text-xs font-semibold text-[#002D5B] hover:underline">View all</button>
+
+      <div className="grid xl:grid-cols-3 gap-4">
+        <Panel
+          title="Order value, last 30 days"
+          className="xl:col-span-2"
+          action={<span className="text-xs text-slate-500">{monthCount} orders · {ghs(monthValue)}</span>}
+        >
+          <OrdersAreaChart data={series} />
+        </Panel>
+
+        <div className="space-y-4">
+          <Panel title="Orders by status">
+            {byStatus.length === 0 ? (
+              <p className="text-sm text-slate-500 py-6 text-center">No orders yet.</p>
+            ) : (
+              <ul className="space-y-2.5">
+                {byStatus.map((s) => (
+                  <li key={s.label}>
+                    <div className="flex justify-between text-xs text-slate-600 mb-1">
+                      <span>{s.label}</span>
+                      <span className="font-semibold tabular-nums">{s.count}</span>
+                    </div>
+                    <div className="h-2 rounded-full bg-slate-100 overflow-hidden">
+                      <motion.div
+                        initial={{ width: 0 }}
+                        animate={{ width: `${(s.count / maxStatus) * 100}%` }}
+                        transition={{ duration: 0.5 }}
+                        className="h-full rounded-full bg-[#002D5B]"
+                      />
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </Panel>
+
+          <Panel title="Buyers">
+            <div className="grid grid-cols-2 gap-3 text-center">
+              <div className="rounded-lg bg-slate-50 p-3">
+                <div className="text-xl font-bold tabular-nums">{retail}</div>
+                <div className="text-xs text-slate-500">Retail orders</div>
+              </div>
+              <div className="rounded-lg bg-slate-50 p-3">
+                <div className="text-xl font-bold tabular-nums">{wholesale}</div>
+                <div className="text-xs text-slate-500">Wholesale orders</div>
+              </div>
+            </div>
+            <div className="mt-4">
+              <div className="flex justify-between text-xs text-slate-600 mb-1">
+                <span>Orders paid</span>
+                <span className="font-semibold">{paidPct}%</span>
+              </div>
+              <div className="h-2 rounded-full bg-slate-100 overflow-hidden">
+                <motion.div initial={{ width: 0 }} animate={{ width: `${paidPct}%` }} transition={{ duration: 0.6 }} className="h-full rounded-full bg-emerald-500" />
+              </div>
+            </div>
+          </Panel>
         </div>
+      </div>
+
+      <Panel
+        title="Recent orders"
+        action={<button onClick={onOpenOrders} className="text-xs font-semibold text-[#002D5B] hover:underline">View all</button>}
+      >
         {recent.length === 0 ? (
-          <p className="p-6 text-sm text-slate-500 text-center">No orders yet.</p>
+          <p className="py-6 text-sm text-slate-500 text-center">No orders yet.</p>
         ) : (
-          <ul className="divide-y divide-slate-100">
-            {recent.map((o) => {
-              const s = getOrderStatusMeta(o.status);
-              return (
-                <li key={o.id} className="flex items-center justify-between gap-3 px-4 py-3 text-sm">
-                  <div className="min-w-0">
-                    <div className="font-mono font-semibold text-slate-900">{o.referenceNumber}</div>
-                    <div className="text-xs text-slate-500 truncate">{o.contactName} · {new Date(o.createdAt).toLocaleDateString()}</div>
-                  </div>
-                  <div className="flex items-center gap-3 shrink-0">
-                    <span className={`px-2 py-0.5 rounded text-[11px] font-bold ${s.badgeClass}`}>{s.label}</span>
-                    <span className="font-semibold tabular-nums">{ghs(o.estimatedTotal)}</span>
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="text-left text-xs text-slate-500 border-b border-slate-200">
+                  <th className="py-2 font-medium">Reference</th>
+                  <th className="py-2 font-medium">Customer</th>
+                  <th className="py-2 font-medium">Date</th>
+                  <th className="py-2 font-medium">Status</th>
+                  <th className="py-2 font-medium text-right">Total</th>
+                </tr>
+              </thead>
+              <tbody>
+                {recent.map((o) => {
+                  const s = getOrderStatusMeta(o.status);
+                  return (
+                    <tr key={o.id} className="border-b border-slate-100 last:border-0">
+                      <td className="py-2.5 font-mono font-semibold text-slate-900">{o.referenceNumber}</td>
+                      <td className="py-2.5 text-slate-700 truncate max-w-[200px]">{o.companyName || o.contactName}</td>
+                      <td className="py-2.5 text-slate-500">{new Date(o.createdAt).toLocaleDateString()}</td>
+                      <td className="py-2.5"><span className={`px-2 py-0.5 rounded text-[11px] font-bold ${s.badgeClass}`}>{s.label}</span></td>
+                      <td className="py-2.5 text-right font-semibold tabular-nums">{ghs(o.estimatedTotal)}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         )}
-      </section>
+      </Panel>
     </div>
   );
 }
@@ -599,6 +773,16 @@ function OrdersView({
           </AnimatePresence>
         </table>
       </div>
+    </div>
+  );
+}
+
+function Card({ title, value, hint }: { title: string; value: string; hint?: string }) {
+  return (
+    <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-2xs">
+      <div className="text-xs font-medium text-slate-600">{title}</div>
+      <div className="text-xl font-bold text-slate-900 tabular-nums mt-1">{value}</div>
+      {hint && <div className="text-xs text-slate-500 mt-1">{hint}</div>}
     </div>
   );
 }

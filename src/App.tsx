@@ -37,7 +37,6 @@ const MyQuotesPage = lazy(() => import('./pages/MyQuotesPage'));
 const DepotContactPage = lazy(() => import('./pages/DepotContactPage'));
 const AuthPage = lazy(() => import('./pages/AuthPage'));
 const LoginPage = lazy(() => import('./pages/LoginPage'));
-const AdminPage = lazy(() => import('./pages/AdminPage'));
 const NotFoundPage = lazy(() => import('./pages/NotFoundPage'));
 
 const PageWrapper: React.FC<{ children: React.ReactNode }> = ({ children }) => (
@@ -120,7 +119,7 @@ const MainContent: React.FC = () => {
       case 'admin':
         return (
           <Suspense fallback={<AllProductsSkeleton />}>
-            <AdminPage />
+            <AdminConsole />
           </Suspense>
         );
       default:
