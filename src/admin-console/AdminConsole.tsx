@@ -214,9 +214,9 @@ export default function AdminConsole() {
         ) : tab === 'orders' ? (
           <OrdersView orders={orders} busyId={busyId} onUpdate={updateOrder} onDelete={deleteOrder} onExport={exportCsv} />
         ) : tab === 'products' ? (
-          <ProductsView onNotify={showToast} />
+          <ProductsView onNotify={showToast} categories={categories} onReload={loadAll} />
         ) : tab === 'categories' ? (
-          <CategoriesView categories={categories} />
+          <CategoriesView categories={categories} onNotify={showToast} onReload={loadAll} />
         ) : tab === 'financials' ? (
           <FinancialsView orders={orders} stats={stats} />
         ) : (
@@ -526,13 +526,30 @@ function UsersView({ users }: { users: AdminUser[] }) {
   );
 }
 
-function ProductsView({ onNotify }: { onNotify: (m: string, t?: 'success' | 'info' | 'warning') => void }) {
+
+const emptyProduct = {
+  id: '', sku: '', name: '', brand: '', category: '', subcategory: '',
+  retailPrice: 0, wholesalePrice: 0, wholesaleMoq: 1, inventoryCount: 0,
+  depotLocation: '', image: '', shortDescription: '', fullDescription: '',
+};
+
+function ProductsView({
+  onNotify,
+  categories,
+  onReload,
+}: {
+  onNotify: (m: string, t?: 'success' | 'info' | 'warning') => void;
+  categories: AdminCategory[];
+  onReload: () => void;
+}) {
   const [items, setItems] = useState<Product[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
   const [query, setQuery] = useState('');
   const [loading, setLoading] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [draft, setDraft] = useState<any | null>(null);
+  const [saving, setSaving] = useState(false);
   const pageSize = 25;
 
   const load = async (p = page, q = query) => {
@@ -553,6 +570,40 @@ function ProductsView({ onNotify }: { onNotify: (m: string, t?: 'success' | 'inf
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [page]);
 
+  const saveProduct = async () => {
+    if (!draft) return;
+    if (!draft.sku.trim() || !draft.name.trim()) {
+      onNotify('SKU and name are required', 'warning');
+      return;
+    }
+    setSaving(true);
+    try {
+      await adminFetch('/api/admin/product/save', {
+        method: 'POST',
+        body: JSON.stringify({
+          product: {
+            ...draft,
+            sku: draft.sku.trim(),
+            name: draft.name.trim(),
+            retailPrice: Number(draft.retailPrice) || 0,
+            wholesalePrice: Number(draft.wholesalePrice) || 0,
+            wholesaleMoq: Number(draft.wholesaleMoq) || 1,
+            inventoryCount: Number(draft.inventoryCount) || 0,
+            galleryImages: draft.galleryImages || [],
+          },
+        }),
+      });
+      onNotify(`${draft.name} saved`, 'success');
+      setDraft(null);
+      load(page, query);
+      onReload();
+    } catch (err: any) {
+      onNotify(err.message, 'warning');
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const remove = async (p: Product) => {
     if (!window.confirm(`Delete ${p.name} (${p.sku})? This cannot be undone.`)) return;
     setDeletingId(p.id);
@@ -569,25 +620,94 @@ function ProductsView({ onNotify }: { onNotify: (m: string, t?: 'success' | 'inf
   };
 
   const pages = Math.max(1, Math.ceil(total / pageSize));
+  const subOptions = categories.find((c) => c.name === draft?.category)?.subcategories || [];
+  const field = (label: string, key: string, type = 'text') => (
+    <label className="text-xs text-slate-600 space-y-1">
+      <span className="font-semibold">{label}</span>
+      <input
+        type={type}
+        value={draft?.[key] ?? ''}
+        onChange={(e) => setDraft({ ...draft, [key]: e.target.value })}
+        className="w-full px-2.5 py-1.5 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#002D5B]/30"
+      />
+    </label>
+  );
 
   return (
     <div className="space-y-4">
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          setPage(1);
-          load(1, query);
-        }}
-        className="relative max-w-md"
-      >
-        <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-        <input
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder="Search name or SKU"
-          className="w-full pl-9 pr-3 py-2 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#002D5B]/30"
-        />
-      </form>
+      <div className="flex flex-col sm:flex-row gap-3 sm:items-center sm:justify-between">
+        <form onSubmit={(e) => { e.preventDefault(); setPage(1); load(1, query); }} className="relative max-w-md flex-1">
+          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+          <input
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search name or SKU"
+            className="w-full pl-9 pr-3 py-2 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#002D5B]/30"
+          />
+        </form>
+        <button
+          onClick={() => setDraft({ ...emptyProduct })}
+          className="px-4 py-2 text-sm font-semibold text-white bg-[#002D5B] hover:bg-[#001f3f] rounded-lg"
+        >
+          + Add product
+        </button>
+      </div>
+
+      {draft && (
+        <div className="bg-white rounded-xl border border-slate-200 shadow-2xs p-4 space-y-4">
+          <div className="flex items-center justify-between">
+            <h3 className="font-semibold text-slate-900">{draft.id ? 'Edit product' : 'New product'}</h3>
+            <button onClick={() => setDraft(null)} className="text-xs font-semibold text-slate-500 hover:text-slate-900">Cancel</button>
+          </div>
+          <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            {field('SKU *', 'sku')}
+            {field('Name *', 'name')}
+            {field('Brand', 'brand')}
+            <label className="text-xs text-slate-600 space-y-1">
+              <span className="font-semibold">Category</span>
+              <select
+                value={draft.category}
+                onChange={(e) => setDraft({ ...draft, category: e.target.value, subcategory: '' })}
+                className="w-full px-2.5 py-1.5 text-sm bg-white border border-slate-300 rounded-lg"
+              >
+                <option value="">Select…</option>
+                {categories.map((c) => <option key={c.id} value={c.name}>{c.name}</option>)}
+              </select>
+            </label>
+            <label className="text-xs text-slate-600 space-y-1">
+              <span className="font-semibold">Subcategory</span>
+              <select
+                value={draft.subcategory}
+                onChange={(e) => setDraft({ ...draft, subcategory: e.target.value })}
+                className="w-full px-2.5 py-1.5 text-sm bg-white border border-slate-300 rounded-lg"
+              >
+                <option value="">None</option>
+                {subOptions.map((sc) => <option key={sc.id} value={sc.name}>{sc.name}</option>)}
+              </select>
+            </label>
+            {field('Retail price (GH₵)', 'retailPrice', 'number')}
+            {field('Wholesale price (GH₵)', 'wholesalePrice', 'number')}
+            {field('Wholesale MOQ', 'wholesaleMoq', 'number')}
+            {field('Stock count', 'inventoryCount', 'number')}
+            {field('Depot location', 'depotLocation')}
+            {field('Image URL', 'image')}
+          </div>
+          <label className="block text-xs text-slate-600 space-y-1">
+            <span className="font-semibold">Short description</span>
+            <input value={draft.shortDescription} onChange={(e) => setDraft({ ...draft, shortDescription: e.target.value })} className="w-full px-2.5 py-1.5 text-sm bg-white border border-slate-300 rounded-lg" />
+          </label>
+          <label className="block text-xs text-slate-600 space-y-1">
+            <span className="font-semibold">Full description</span>
+            <textarea rows={3} value={draft.fullDescription} onChange={(e) => setDraft({ ...draft, fullDescription: e.target.value })} className="w-full px-2.5 py-1.5 text-sm bg-white border border-slate-300 rounded-lg" />
+          </label>
+          <div className="flex justify-end">
+            <button onClick={saveProduct} disabled={saving} className="px-4 py-2 text-sm font-semibold text-white bg-[#002D5B] hover:bg-[#001f3f] rounded-lg disabled:opacity-50 flex items-center gap-2">
+              {saving && <Loader2 className="w-4 h-4 animate-spin" />} Save product
+            </button>
+          </div>
+        </div>
+      )}
+
       <div className="bg-white rounded-xl border border-slate-200 shadow-2xs overflow-x-auto">
         <table className="w-full text-sm">
           <thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
@@ -617,7 +737,8 @@ function ProductsView({ onNotify }: { onNotify: (m: string, t?: 'success' | 'inf
                 <td className="px-4 py-3 text-right tabular-nums">{ghs(p.retailPrice)}</td>
                 <td className="px-4 py-3 text-right tabular-nums">{ghs(p.wholesalePrice)}</td>
                 <td className="px-4 py-3 text-right tabular-nums">{p.inventoryCount ?? 0}</td>
-                <td className="px-4 py-3 text-right">
+                <td className="px-4 py-3 text-right whitespace-nowrap">
+                  <button onClick={() => setDraft({ ...emptyProduct, ...p })} className="px-2.5 py-1.5 text-xs font-semibold text-[#002D5B] hover:bg-[#002D5B]/10 rounded-lg">Edit</button>
                   <button
                     onClick={() => remove(p)}
                     disabled={deletingId === p.id}
@@ -643,26 +764,131 @@ function ProductsView({ onNotify }: { onNotify: (m: string, t?: 'success' | 'inf
   );
 }
 
-function CategoriesView({ categories }: { categories: AdminCategory[] }) {
+function CategoriesView({
+  categories,
+  onNotify,
+  onReload,
+}: {
+  categories: AdminCategory[];
+  onNotify: (m: string, t?: 'success' | 'info' | 'warning') => void;
+  onReload: () => void;
+}) {
+  const [name, setName] = useState('');
+  const [description, setDescription] = useState('');
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [subDrafts, setSubDrafts] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState(false);
+
+  const run = async (fn: () => Promise<any>, ok: string) => {
+    setBusy(true);
+    try {
+      await fn();
+      onNotify(ok, 'success');
+      onReload();
+      return true;
+    } catch (err: any) {
+      onNotify(err.message, 'warning');
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const saveCategory = async () => {
+    if (!name.trim()) return onNotify('Category name is required', 'warning');
+    const ok = await run(
+      () =>
+        adminFetch(editingId ? `/api/admin/categories/${editingId}` : '/api/admin/categories', {
+          method: editingId ? 'PUT' : 'POST',
+          body: JSON.stringify({ name, description }),
+        }),
+      editingId ? 'Category updated' : 'Category added'
+    );
+    if (ok) { setName(''); setDescription(''); setEditingId(null); }
+  };
+
+  const deleteCategory = (c: AdminCategory) => {
+    if (!window.confirm(`Delete category "${c.name}" and its subcategories?`)) return;
+    run(() => adminFetch(`/api/admin/categories/${c.id}`, { method: 'DELETE' }), 'Category deleted');
+  };
+
+  const addSub = (c: AdminCategory) => {
+    const subName = (subDrafts[c.id] || '').trim();
+    if (!subName) return;
+    run(
+      () => adminFetch(`/api/admin/categories/${c.id}/subcategories`, { method: 'POST', body: JSON.stringify({ name: subName }) }),
+      'Subcategory added'
+    ).then((ok) => ok && setSubDrafts((d) => ({ ...d, [c.id]: '' })));
+  };
+
+  const deleteSub = (c: AdminCategory, sc: { id: string; name: string }) => {
+    if (!window.confirm(`Delete subcategory "${sc.name}"?`)) return;
+    run(() => adminFetch(`/api/admin/categories/${c.id}/subcategories/${sc.id}`, { method: 'DELETE' }), 'Subcategory deleted');
+  };
+
+  const prune = () => {
+    if (!window.confirm('Remove all categories that have no products?')) return;
+    run(() => adminFetch('/api/admin/categories/prune-empty', { method: 'POST' }), 'Empty categories removed');
+  };
+
   return (
-    <div className="grid sm:grid-cols-2 xl:grid-cols-3 gap-3">
-      {categories.length === 0 && (
-        <div className="bg-white rounded-xl border border-slate-200 p-6 text-sm text-slate-500 sm:col-span-2 xl:col-span-3">No categories yet.</div>
-      )}
-      {categories.map((c) => (
-        <div key={c.id} className="bg-white rounded-xl border border-slate-200 p-4 shadow-2xs">
-          <div className="font-semibold text-slate-900">{c.name}</div>
-          <div className="text-xs font-mono text-slate-500">{c.slug}</div>
-          {c.description && <p className="text-xs text-slate-600 mt-2 line-clamp-2">{c.description}</p>}
-          {c.subcategories && c.subcategories.length > 0 && (
-            <div className="flex flex-wrap gap-1.5 mt-3">
-              {c.subcategories.map((sc) => (
-                <span key={sc.id} className="px-2 py-0.5 rounded bg-[#002D5B]/10 text-[#002D5B] text-[11px] font-semibold">{sc.name}</span>
+    <div className="space-y-4">
+      <div className="bg-white rounded-xl border border-slate-200 shadow-2xs p-4 space-y-3">
+        <div className="font-semibold text-slate-900">{editingId ? 'Edit category' : 'Add category'}</div>
+        <div className="grid sm:grid-cols-3 gap-3">
+          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Category name" className="px-3 py-2 text-sm border border-slate-300 rounded-lg" />
+          <input value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Description (optional)" className="px-3 py-2 text-sm border border-slate-300 rounded-lg" />
+          <div className="flex gap-2">
+            <button disabled={busy} onClick={saveCategory} className="flex-1 px-4 py-2 text-sm font-semibold text-white bg-[#002D5B] hover:bg-[#001f3f] rounded-lg disabled:opacity-50">
+              {editingId ? 'Save changes' : 'Add category'}
+            </button>
+            {editingId && (
+              <button onClick={() => { setEditingId(null); setName(''); setDescription(''); }} className="px-3 py-2 text-sm font-semibold border border-slate-300 rounded-lg">Cancel</button>
+            )}
+          </div>
+        </div>
+        <div className="flex justify-end">
+          <button onClick={prune} disabled={busy} className="text-xs font-semibold text-slate-600 hover:text-slate-900">Remove empty categories</button>
+        </div>
+      </div>
+
+      <div className="grid sm:grid-cols-2 xl:grid-cols-3 gap-3">
+        {categories.length === 0 && (
+          <div className="bg-white rounded-xl border border-slate-200 p-6 text-sm text-slate-500 sm:col-span-2 xl:col-span-3">No categories yet.</div>
+        )}
+        {categories.map((c) => (
+          <div key={c.id} className="bg-white rounded-xl border border-slate-200 p-4 shadow-2xs space-y-3">
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <div className="font-semibold text-slate-900">{c.name}</div>
+                <div className="text-xs font-mono text-slate-500">{c.slug}</div>
+                {c.description && <p className="text-xs text-slate-600 mt-1">{c.description}</p>}
+              </div>
+              <div className="flex shrink-0">
+                <button onClick={() => { setEditingId(c.id); setName(c.name); setDescription(c.description || ''); }} className="px-2 py-1 text-xs font-semibold text-[#002D5B] hover:bg-[#002D5B]/10 rounded">Edit</button>
+                <button onClick={() => deleteCategory(c)} className="px-2 py-1 text-xs font-semibold text-rose-700 hover:bg-rose-50 rounded">Delete</button>
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {(c.subcategories || []).map((sc) => (
+                <span key={sc.id} className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#002D5B]/10 text-[#002D5B] text-[11px] font-semibold">
+                  {sc.name}
+                  <button onClick={() => deleteSub(c, sc)} className="text-rose-700 hover:text-rose-900" aria-label={`Delete ${sc.name}`}>×</button>
+                </span>
               ))}
             </div>
-          )}
-        </div>
-      ))}
+            <div className="flex gap-2">
+              <input
+                value={subDrafts[c.id] || ''}
+                onChange={(e) => setSubDrafts((d) => ({ ...d, [c.id]: e.target.value }))}
+                placeholder="New subcategory"
+                className="flex-1 px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg"
+              />
+              <button onClick={() => addSub(c)} disabled={busy} className="px-3 py-1.5 text-xs font-semibold border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-50">Add</button>
+            </div>
+          </div>
+        ))}
+      </div>
     </div>
   );
 }
