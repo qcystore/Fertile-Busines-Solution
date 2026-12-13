@@ -79,7 +79,7 @@ export const CartDrawer: React.FC = () => {
         phone: phone.trim(),
         taxId: currentUser?.tinNumber || '',
         projectRef: '',
-        jobsiteAddress: jobsiteAddress.trim() || 'Accra / Timber Market Pickup or Delivery',
+        jobsiteAddress: jobsiteAddress.trim(),
         city: 'Accra',
         targetDeliveryDate: new Date(Date.now() + 3 * 86400000).toISOString().split('T')[0],
         paymentTermsRequested: userMode === 'wholesale' ? 'Net 30 Trade Account / Bank Transfer' : 'Mobile Money / Bank Transfer / Cash on Delivery',
@@ -349,6 +349,7 @@ export const CartDrawer: React.FC = () => {
                         type="tel"
                         required
                         autoComplete="tel"
+                        minLength={9}
                         value={phone}
                         onChange={(e) => setPhone(e.target.value)}
                         placeholder="059 177 7898"
@@ -362,6 +363,8 @@ export const CartDrawer: React.FC = () => {
                         name="street-address"
                         type="text"
                         autoComplete="street-address"
+                        required
+                        minLength={5}
                         value={jobsiteAddress}
                         onChange={(e) => setJobsiteAddress(e.target.value)}
                         placeholder="e.g. Spintex Rd, Accra or Timber Market Pickup"

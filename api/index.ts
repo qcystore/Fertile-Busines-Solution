@@ -102,6 +102,7 @@ async function requireAdmin(req: Request, res: Response, next: NextFunction) {
       return res.status(403).json({ error: 'Access denied: Administrator privileges required.' });
     }
 
+    res.locals.adminEmail = userData.user.email || userData.user.id;
     return next();
   } catch (err: any) {
     return res.status(500).json({ error: err?.message || 'Failed to verify administrator session' });
@@ -2299,6 +2300,8 @@ interface OrderStoredMeta {
   dispatchedAt?: string;
   deliveredAt?: string;
   adminNote?: string;
+  updatedBy?: string;
+  updatedAt?: string;
 }
 
 // Use a dedicated secret for guest tracking tokens. Never reuse the Supabase service role key.
@@ -2361,6 +2364,8 @@ function encodeOrderInstructionsMeta(cleanInstructions: string, meta: OrderStore
   if (meta.dispatchedAt) compactMeta.dispatchedAt = meta.dispatchedAt;
   if (meta.deliveredAt) compactMeta.deliveredAt = meta.deliveredAt;
   if (meta.adminNote) compactMeta.adminNote = meta.adminNote;
+  if (meta.updatedBy) compactMeta.updatedBy = meta.updatedBy;
+  if (meta.updatedAt) compactMeta.updatedAt = meta.updatedAt;
 
   if (Object.keys(compactMeta).length === 0) return clean;
   return clean ? `${clean}\n${ORDMETA_DELIMITER}${JSON.stringify(compactMeta)}` : `${ORDMETA_DELIMITER}${JSON.stringify(compactMeta)}`;
@@ -2526,7 +2531,7 @@ app.post('/api/orders', async (req, res) => {
     const companyName = String(body.companyName || '').trim().slice(0, 140) || contactName || 'Retail Customer';
     const email = String(body.email || verifiedUserEmail || '').trim().slice(0, 160);
     const phone = String(body.phone || '').trim().slice(0, 60);
-    const jobsiteAddress = String(body.jobsiteAddress || '').trim().slice(0, 240) || 'Pickup / Accra Delivery';
+    const jobsiteAddress = String(body.jobsiteAddress || '').trim().slice(0, 240);
     const city = String(body.city || '').trim().slice(0, 80) || 'Accra';
     const projectRef = String(body.projectRef || '').trim().slice(0, 120);
     const taxId = String(body.taxId || '').trim().slice(0, 60);
@@ -2540,6 +2545,15 @@ app.post('/api/orders', async (req, res) => {
 
     if (!contactName || (!phone && !email)) {
       return res.status(400).json({ error: 'Contact name and either phone or email are required.' });
+    }
+    if (!jobsiteAddress || jobsiteAddress.length < 5) {
+      return res.status(400).json({ error: 'Please enter a delivery address or choose a pickup depot.' });
+    }
+    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
+      return res.status(400).json({ error: 'Please enter a valid email address.' });
+    }
+    if (phone && phone.replace(/\D/g, '').length < 9) {
+      return res.status(400).json({ error: 'Please enter a valid phone number.' });
     }
 
     // Look up submitted products against Supabase to validate SKUs / IDs cleanly
@@ -2886,6 +2900,8 @@ app.patch('/api/admin/orders/:id/status', requireAdmin, async (req, res) => {
       dispatchedAt: nextStatus === 'dispatched' ? meta.dispatchedAt || nowIso : meta.dispatchedAt,
       deliveredAt: nextStatus === 'delivered' ? meta.deliveredAt || nowIso : meta.deliveredAt,
       adminNote: adminNote !== undefined ? adminNote : meta.adminNote,
+      updatedBy: String(res.locals.adminEmail || 'admin').slice(0, 160),
+      updatedAt: nowIso,
     };
 
     const nextEncodedInstructions = encodeOrderInstructionsMeta(cleanInstructions, nextMeta);

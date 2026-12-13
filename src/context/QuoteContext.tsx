@@ -53,7 +53,6 @@ interface QuoteContextType {
   submittedQuotes: QuoteRequest[];
   isOrdersLoading: boolean;
   refreshMyOrders: () => Promise<void>;
-  submitQuoteRequest: (quoteData: Omit<QuoteRequest, 'id' | 'referenceNumber' | 'createdAt' | 'status' | 'estimatedTotal'>) => QuoteRequest;
   submitOrder: (quoteData: Omit<QuoteRequest, 'id' | 'referenceNumber' | 'createdAt' | 'status' | 'estimatedTotal'>) => Promise<QuoteRequest>;
   
   // Wholesale Application
@@ -533,29 +532,6 @@ export const QuoteProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     };
   };
 
-  const submitQuoteRequest = (
-    quoteData: Omit<QuoteRequest, 'id' | 'referenceNumber' | 'createdAt' | 'status' | 'estimatedTotal'>
-  ): QuoteRequest => {
-    const newQuote = buildOptimisticOrder(quoteData);
-
-    setSubmittedQuotes((prev) => [newQuote, ...prev]);
-    setQuoteItems([]);
-
-    submitQuoteRequestToSupabase(newQuote)
-      .then((result) => {
-        if (result.success && result.order) {
-          setSubmittedQuotes((prev) =>
-            prev.map((q) => (q.id === newQuote.id ? result.order! : q))
-          );
-        }
-      })
-      .catch((err) => {
-        console.warn('Background Supabase order submission failed:', err);
-      });
-
-    return newQuote;
-  };
-
   const submitOrder = async (
     quoteData: Omit<QuoteRequest, 'id' | 'referenceNumber' | 'createdAt' | 'status' | 'estimatedTotal'>
   ): Promise<QuoteRequest> => {
@@ -649,7 +625,6 @@ export const QuoteProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         submittedQuotes,
         isOrdersLoading,
         refreshMyOrders,
-        submitQuoteRequest,
         submitOrder,
         wholesaleApplications,
         submitWholesaleApp,
