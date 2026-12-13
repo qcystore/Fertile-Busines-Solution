@@ -1,11 +1,20 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { LayoutDashboard, ClipboardList, Wallet, Users, Trash2, Download, RefreshCw, Search, Loader2, LogOut } from 'lucide-react';
+import { LayoutDashboard, ClipboardList, Wallet, Users, Trash2, Download, RefreshCw, Search, Loader2, LogOut, Package, Tags } from 'lucide-react';
 import { useQuote } from '../context/QuoteContext';
 import { getSupabaseAccessToken } from '../lib/supabase';
 import { ORDER_STATUS_LIST, PAYMENT_STATUS_LIST, getOrderStatusMeta, getPaymentStatusMeta } from '../lib/orderStatus';
-import { QuoteRequest, QuoteStatus, PaymentStatus } from '../types';
+import { QuoteRequest, QuoteStatus, PaymentStatus, Product } from '../types';
+import { getPaginatedProducts } from '../lib/supabase';
 
-type Tab = 'home' | 'orders' | 'financials' | 'users';
+type Tab = 'home' | 'orders' | 'products' | 'categories' | 'financials' | 'users';
+
+interface AdminCategory {
+  id: string;
+  name: string;
+  slug?: string;
+  description?: string;
+  subcategories?: { id: string; name: string }[];
+}
 
 interface AdminUser {
   id: string;
@@ -22,6 +31,8 @@ interface AdminUser {
 const NAV: { id: Tab; label: string; icon: React.ElementType }[] = [
   { id: 'home', label: 'Home', icon: LayoutDashboard },
   { id: 'orders', label: 'Orders & RFQs', icon: ClipboardList },
+  { id: 'products', label: 'Products', icon: Package },
+  { id: 'categories', label: 'Categories', icon: Tags },
   { id: 'financials', label: 'Financials', icon: Wallet },
   { id: 'users', label: 'Users', icon: Users },
 ];
@@ -44,6 +55,7 @@ export default function AdminConsole() {
   const [tab, setTab] = useState<Tab>('home');
   const [orders, setOrders] = useState<QuoteRequest[]>([]);
   const [users, setUsers] = useState<AdminUser[]>([]);
+  const [categories, setCategories] = useState<AdminCategory[]>([]);
   const [loading, setLoading] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -52,9 +64,14 @@ export default function AdminConsole() {
     setLoading(true);
     setLoadError(null);
     try {
-      const [o, u] = await Promise.all([adminFetch('/api/admin/orders'), adminFetch('/api/admin/users')]);
+      const [o, u, c] = await Promise.all([
+        adminFetch('/api/admin/orders'),
+        adminFetch('/api/admin/users'),
+        adminFetch('/api/admin/categories'),
+      ]);
       setOrders(o.orders || []);
       setUsers(u.users || []);
+      setCategories(c.categories || []);
     } catch (err: any) {
       setLoadError(err.message || 'Could not load admin data');
     } finally {
@@ -196,6 +213,10 @@ export default function AdminConsole() {
           <HomeView stats={stats} orders={orders} onOpenOrders={() => setTab('orders')} />
         ) : tab === 'orders' ? (
           <OrdersView orders={orders} busyId={busyId} onUpdate={updateOrder} onDelete={deleteOrder} onExport={exportCsv} />
+        ) : tab === 'products' ? (
+          <ProductsView onNotify={showToast} />
+        ) : tab === 'categories' ? (
+          <CategoriesView categories={categories} />
         ) : tab === 'financials' ? (
           <FinancialsView orders={orders} stats={stats} />
         ) : (
@@ -501,6 +522,147 @@ function UsersView({ users }: { users: AdminUser[] }) {
           </tbody>
         </table>
       </div>
+    </div>
+  );
+}
+
+function ProductsView({ onNotify }: { onNotify: (m: string, t?: 'success' | 'info' | 'warning') => void }) {
+  const [items, setItems] = useState<Product[]>([]);
+  const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(1);
+  const [query, setQuery] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const pageSize = 25;
+
+  const load = async (p = page, q = query) => {
+    setLoading(true);
+    try {
+      const res = await getPaginatedProducts({ page: p, limit: pageSize, search: q.trim() || undefined } as any);
+      setItems(res.data || []);
+      setTotal(res.total || 0);
+    } catch (err: any) {
+      onNotify(err?.message || 'Could not load products', 'warning');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    load(page, query);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [page]);
+
+  const remove = async (p: Product) => {
+    if (!window.confirm(`Delete ${p.name} (${p.sku})? This cannot be undone.`)) return;
+    setDeletingId(p.id);
+    try {
+      await adminFetch('/api/admin/product/delete', { method: 'POST', body: JSON.stringify({ id: p.id }) });
+      setItems((prev) => prev.filter((x) => x.id !== p.id));
+      setTotal((t) => Math.max(0, t - 1));
+      onNotify(`${p.name} deleted`, 'success');
+    } catch (err: any) {
+      onNotify(err.message, 'warning');
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
+  const pages = Math.max(1, Math.ceil(total / pageSize));
+
+  return (
+    <div className="space-y-4">
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          setPage(1);
+          load(1, query);
+        }}
+        className="relative max-w-md"
+      >
+        <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+        <input
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder="Search name or SKU"
+          className="w-full pl-9 pr-3 py-2 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#002D5B]/30"
+        />
+      </form>
+      <div className="bg-white rounded-xl border border-slate-200 shadow-2xs overflow-x-auto">
+        <table className="w-full text-sm">
+          <thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
+            <tr>
+              <th className="text-left font-semibold px-4 py-2.5">Product</th>
+              <th className="text-left font-semibold px-4 py-2.5">Category</th>
+              <th className="text-right font-semibold px-4 py-2.5">Retail</th>
+              <th className="text-right font-semibold px-4 py-2.5">Wholesale</th>
+              <th className="text-right font-semibold px-4 py-2.5">Stock</th>
+              <th className="text-right font-semibold px-4 py-2.5">Actions</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100">
+            {loading && items.length === 0 && (
+              <tr><td colSpan={6} className="px-4 py-8 text-center text-slate-500">Loading products…</td></tr>
+            )}
+            {!loading && items.length === 0 && (
+              <tr><td colSpan={6} className="px-4 py-8 text-center text-slate-500">No products found.</td></tr>
+            )}
+            {items.map((p) => (
+              <tr key={p.id} className="hover:bg-slate-50/70">
+                <td className="px-4 py-3">
+                  <div className="font-medium text-slate-900">{p.name}</div>
+                  <div className="font-mono text-xs text-slate-500">{p.sku} · {p.brand}</div>
+                </td>
+                <td className="px-4 py-3 text-slate-600">{p.category}{p.subcategory ? ` / ${p.subcategory}` : ''}</td>
+                <td className="px-4 py-3 text-right tabular-nums">{ghs(p.retailPrice)}</td>
+                <td className="px-4 py-3 text-right tabular-nums">{ghs(p.wholesalePrice)}</td>
+                <td className="px-4 py-3 text-right tabular-nums">{p.inventoryCount ?? 0}</td>
+                <td className="px-4 py-3 text-right">
+                  <button
+                    onClick={() => remove(p)}
+                    disabled={deletingId === p.id}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-50 rounded-lg disabled:opacity-50"
+                  >
+                    {deletingId === p.id ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
+                    Delete
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <div className="flex items-center justify-between text-xs text-slate-500">
+        <span>{total} products · page {page} of {pages}</span>
+        <div className="flex gap-2">
+          <button disabled={page <= 1} onClick={() => setPage((p) => p - 1)} className="px-3 py-1.5 rounded-lg bg-white border border-slate-200 disabled:opacity-40">Previous</button>
+          <button disabled={page >= pages} onClick={() => setPage((p) => p + 1)} className="px-3 py-1.5 rounded-lg bg-white border border-slate-200 disabled:opacity-40">Next</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function CategoriesView({ categories }: { categories: AdminCategory[] }) {
+  return (
+    <div className="grid sm:grid-cols-2 xl:grid-cols-3 gap-3">
+      {categories.length === 0 && (
+        <div className="bg-white rounded-xl border border-slate-200 p-6 text-sm text-slate-500 sm:col-span-2 xl:col-span-3">No categories yet.</div>
+      )}
+      {categories.map((c) => (
+        <div key={c.id} className="bg-white rounded-xl border border-slate-200 p-4 shadow-2xs">
+          <div className="font-semibold text-slate-900">{c.name}</div>
+          <div className="text-xs font-mono text-slate-500">{c.slug}</div>
+          {c.description && <p className="text-xs text-slate-600 mt-2 line-clamp-2">{c.description}</p>}
+          {c.subcategories && c.subcategories.length > 0 && (
+            <div className="flex flex-wrap gap-1.5 mt-3">
+              {c.subcategories.map((sc) => (
+                <span key={sc.id} className="px-2 py-0.5 rounded bg-[#002D5B]/10 text-[#002D5B] text-[11px] font-semibold">{sc.name}</span>
+              ))}
+            </div>
+          )}
+        </div>
+      ))}
     </div>
   );
 }
