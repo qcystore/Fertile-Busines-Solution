@@ -6,6 +6,12 @@ import { X, ClipboardList, Trash2, Send, Loader2, CheckCircle2, ArrowRight } fro
 import { ProductImage } from './ProductImage';
 import { ConfirmDialog } from './ConfirmDialog';
 
+const PICKUP_STATIONS = [
+  { name: 'Timber Market Depot', address: 'Timber Market, Accra' },
+  { name: 'Yard 4B', address: 'Heavy Industrial Area, North Ring Road, Accra' },
+  { name: 'Mamprobi Showroom', address: 'Mamprobi, Accra' },
+];
+
 export const CartDrawer: React.FC = () => {
   const {
     isCartOpen,
@@ -57,6 +63,8 @@ export const CartDrawer: React.FC = () => {
   const [email, setEmail] = useState(currentUser?.email || '');
   const [phone, setPhone] = useState(currentUser?.phone || '');
   const [jobsiteAddress, setJobsiteAddress] = useState('');
+  const [fulfillment, setFulfillment] = useState<'delivery' | 'pickup'>('delivery');
+  const [pickupStation, setPickupStation] = useState(PICKUP_STATIONS[0].name);
   const [specialInstructions, setSpecialInstructions] = useState('');
 
   useEffect(() => {
@@ -81,7 +89,10 @@ export const CartDrawer: React.FC = () => {
         phone: phone.trim(),
         taxId: currentUser?.tinNumber || '',
         projectRef: '',
-        jobsiteAddress: jobsiteAddress.trim(),
+        jobsiteAddress:
+          fulfillment === 'pickup'
+            ? `Pickup at ${pickupStation}`
+            : jobsiteAddress.trim(),
         city: 'Accra',
         targetDeliveryDate: new Date(Date.now() + 3 * 86400000).toISOString().split('T')[0],
         paymentTermsRequested: userMode === 'wholesale' ? 'Net 30 Trade Account / Bank Transfer' : 'Mobile Money / Bank Transfer / Cash on Delivery',
@@ -369,20 +380,56 @@ export const CartDrawer: React.FC = () => {
                       />
                     </div>
                     <div>
-                      <label className="block text-xs font-bold text-slate-800 mb-0.5" htmlFor="drawer-address">Delivery Address / Pickup Depot</label>
-                      <input
-                        id="drawer-address"
-                        name="street-address"
-                        type="text"
-                        autoComplete="street-address"
-                        required
-                        minLength={5}
-                        value={jobsiteAddress}
-                        onChange={(e) => setJobsiteAddress(e.target.value)}
-                        placeholder="e.g. Spintex Rd, Accra or Timber Market Pickup"
-                        className="w-full text-xs bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500 shadow-2xs"
-                      />
+                      <span className="block text-xs font-bold text-slate-800 mb-1">How will you receive the order?</span>
+                      <div className="grid grid-cols-2 gap-2">
+                        {(['delivery', 'pickup'] as const).map((opt) => (
+                          <button
+                            key={opt}
+                            type="button"
+                            onClick={() => setFulfillment(opt)}
+                            aria-pressed={fulfillment === opt}
+                            className={`px-3 py-2 text-xs font-semibold rounded-lg border transition-colors ${
+                              fulfillment === opt
+                                ? 'bg-[#002D5B] border-[#002D5B] text-white'
+                                : 'bg-white border-slate-300 text-slate-700 hover:border-slate-400'
+                            }`}
+                          >
+                            {opt === 'delivery' ? 'Delivery' : 'Pickup at a station'}
+                          </button>
+                        ))}
+                      </div>
                     </div>
+                    {fulfillment === 'delivery' ? (
+                      <div>
+                        <label className="block text-xs font-bold text-slate-800 mb-0.5" htmlFor="drawer-address">Delivery Address</label>
+                        <input
+                          id="drawer-address"
+                          name="street-address"
+                          type="text"
+                          autoComplete="street-address"
+                          required
+                          minLength={5}
+                          value={jobsiteAddress}
+                          onChange={(e) => setJobsiteAddress(e.target.value)}
+                          placeholder="e.g. Spintex Rd, Accra"
+                          className="w-full text-xs bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500 shadow-2xs"
+                        />
+                      </div>
+                    ) : (
+                      <div>
+                        <label className="block text-xs font-bold text-slate-800 mb-0.5" htmlFor="drawer-station">Pickup Station</label>
+                        <select
+                          id="drawer-station"
+                          value={pickupStation}
+                          onChange={(e) => setPickupStation(e.target.value)}
+                          className="w-full text-xs bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500 shadow-2xs"
+                        >
+                          {PICKUP_STATIONS.map((st) => (
+                            <option key={st.name} value={st.name}>{st.name} - {st.address}</option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
                     <div>
                       <label className="block text-xs font-bold text-slate-800 mb-0.5" htmlFor="drawer-notes">Order Notes (Optional)</label>
                       <textarea
