@@ -4,6 +4,7 @@ import { QuoteRequest } from '../types';
 import { motion, AnimatePresence } from 'motion/react';
 import { X, ClipboardList, Trash2, Send, Loader2, CheckCircle2, ArrowRight } from 'lucide-react';
 import { ProductImage } from './ProductImage';
+import { ConfirmDialog } from './ConfirmDialog';
 
 export const CartDrawer: React.FC = () => {
   const {
@@ -26,6 +27,7 @@ export const CartDrawer: React.FC = () => {
 
   // Checkout & confirmation state within drawer
   const [isCheckout, setIsCheckout] = useState(false);
+  const [confirmClear, setConfirmClear] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [placedOrder, setPlacedOrder] = useState<QuoteRequest | null>(null);
 
@@ -214,7 +216,7 @@ export const CartDrawer: React.FC = () => {
                     <div className="space-y-4">
                       <div className="flex justify-end">
                         <button
-                          onClick={clearQuote}
+                          onClick={() => setConfirmClear(true)}
                           className="text-xs text-rose-600 hover:text-rose-800 font-semibold flex items-center gap-1 transition-colors"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
@@ -222,8 +224,17 @@ export const CartDrawer: React.FC = () => {
                         </button>
                       </div>
                       <div className="space-y-3">
+                        <AnimatePresence initial={false}>
                         {quoteItems.map((item) => (
-                          <div key={item.product.id} className="bg-white p-3 rounded-xl border border-slate-200 shadow-sm">
+                          <motion.div
+                            key={item.product.id}
+                            layout
+                            initial={{ opacity: 0, y: 8 }}
+                            animate={{ opacity: 1, y: 0 }}
+                            exit={{ opacity: 0, x: 24, height: 0, marginBottom: 0 }}
+                            transition={{ duration: 0.22 }}
+                            className="bg-white p-3 rounded-xl border border-slate-200 shadow-sm"
+                          >
                             <div className="flex gap-3">
                               <div 
                                 onClick={() => {
@@ -288,8 +299,9 @@ export const CartDrawer: React.FC = () => {
                               onChange={(e) => updateTargetNote(item.product.id, e.target.value)}
                               className="w-full mt-3 text-xs bg-slate-50 border border-slate-200 rounded-md px-2 py-1.5 focus:outline-none focus:ring-1 focus:ring-amber-500"
                             />
-                          </div>
+                          </motion.div>
                         ))}
+                        </AnimatePresence>
                       </div>
                     </div>
                   )}
@@ -439,6 +451,18 @@ export const CartDrawer: React.FC = () => {
           </motion.div>
         </>
       )}
+      <ConfirmDialog
+        open={confirmClear}
+        title="Clear your quote list?"
+        message="All items and notes will be removed from this list."
+        confirmLabel="Clear list"
+        danger
+        onCancel={() => setConfirmClear(false)}
+        onConfirm={() => {
+          clearQuote();
+          setConfirmClear(false);
+        }}
+      />
     </AnimatePresence>
   );
 };
