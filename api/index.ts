@@ -2301,8 +2301,15 @@ interface OrderStoredMeta {
   adminNote?: string;
 }
 
+// Use a dedicated secret for guest tracking tokens. Never reuse the Supabase service role key.
+// Without ORDER_TRACK_SECRET, tokens use a per-process secret and stop working after a restart.
+const ORDER_TRACK_SECRET_FROM_ENV = process.env.ORDER_TRACK_SECRET || '';
+if (!ORDER_TRACK_SECRET_FROM_ENV) {
+  console.warn('ORDER_TRACK_SECRET is not set; guest order tracking tokens will reset on restart.');
+}
+
 function getOrderHmacSecret(): string {
-  return process.env.ORDER_TRACK_SECRET || process.env.SUPABASE_SERVICE_ROLE_KEY || EPHEMERAL_ORDER_HMAC_SECRET;
+  return ORDER_TRACK_SECRET_FROM_ENV || EPHEMERAL_ORDER_HMAC_SECRET;
 }
 
 function signOrderTrackToken(orderId: string, referenceNumber: string): string {
@@ -2566,6 +2573,7 @@ app.post('/api/orders', async (req, res) => {
       }
     }
 
+    const unknownProductIds: string[] = [];
     const sanitizedItems = rawItems.map((item: any) => {
       const reqId = String(item?.product?.id || '').trim();
       const reqSku = String(item?.product?.sku || '').trim().toUpperCase();
@@ -2587,7 +2595,9 @@ app.post('/api/orders', async (req, res) => {
           unitPrice = retailPrice;
         }
       } else {
-        unitPrice = Number.isFinite(clientUnitPrice) && clientUnitPrice >= 0 ? clientUnitPrice : 0;
+        // Unknown product: never trust a client-supplied price.
+        unknownProductIds.push(reqSku || reqId || 'unknown');
+        unitPrice = 0;
       }
 
       return {
@@ -2599,6 +2609,12 @@ app.post('/api/orders', async (req, res) => {
         target_price_note: String(item?.targetPriceNote || '').trim().slice(0, 300),
       };
     });
+
+    if (unknownProductIds.length > 0) {
+      return res.status(400).json({
+        error: `These items are not in our catalog: ${unknownProductIds.slice(0, 5).join(', ')}. Please refresh your quote list.`,
+      });
+    }
 
     const computedTotal =
       Math.round(sanitizedItems.reduce((sum: number, it: any) => sum + it.quantity * it.unit_price, 0) * 100) / 100;
@@ -2647,7 +2663,10 @@ app.post('/api/orders', async (req, res) => {
 
     const { error: itemsErr } = await adminClient.from('quote_items').insert(itemRowsToInsert);
     if (itemsErr) {
-      console.warn('Order items insert warning:', itemsErr.message);
+      // Do not keep an order that has no line items: roll it back and report failure.
+      console.error('Order items insert failed:', itemsErr.message);
+      await adminClient.from('quote_requests').delete().eq('id', insertedOrder.id);
+      return res.status(500).json({ error: 'Could not save order items. Please try again.' });
     }
 
     const hydrated = await hydrateOrdersWithItems(adminClient, [insertedOrder]);
@@ -2835,6 +2854,16 @@ app.patch('/api/admin/orders/:id/status', requireAdmin, async (req, res) => {
     const nowIso = new Date().toISOString();
 
     const nextStatus = requestedStatus || meta.orderStatus || existing.status || 'pending_review';
+
+    // Block moving closed orders back into the open pipeline.
+    const currentStatus = meta.orderStatus || existing.status || 'pending_review';
+    const CLOSED_STATUSES = new Set(['cancelled', 'delivered']);
+    const OPEN_STATUSES = new Set(['pending_review', 'engineer_assigned', 'quote_ready']);
+    if (CLOSED_STATUSES.has(currentStatus) && OPEN_STATUSES.has(nextStatus)) {
+      return res.status(409).json({
+        error: `Order is ${currentStatus} and cannot be reopened as ${nextStatus}.`,
+      });
+    }
     let nextPaymentStatus = requestedPayment ?? meta.paymentStatus ?? (nextStatus === 'paid' ? 'paid' : 'unpaid');
     if (requestedStatus === 'paid' && !requestedPayment) {
       nextPaymentStatus = 'paid';
