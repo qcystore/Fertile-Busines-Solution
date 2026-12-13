@@ -72,7 +72,7 @@ export const Footer: React.FC = () => {
               </li>
               <li>
                 <button 
-                  onClick={() => { setCurrentView('admin'); window.scrollTo({ top: 0, left: 0, behavior: 'instant' }); }} 
+                  onClick={() => { setCurrentView('admin-console'); window.scrollTo({ top: 0, left: 0, behavior: 'instant' }); }} 
                   className="hover:text-amber-400 text-amber-500 font-medium transition-colors flex items-center gap-1.5"
                 >
                   <ShieldCheck className="w-3.5 h-3.5 text-amber-500" />

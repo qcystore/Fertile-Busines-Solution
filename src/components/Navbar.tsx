@@ -257,10 +257,10 @@ export const Navbar: React.FC = () => {
     }
     const res = await verifyAdminAccess(currentUser.email || currentUser.id);
     if (res.isAdmin) {
-      handleNavigate('admin');
+      handleNavigate('admin-console');
     } else {
       showToast('Access Denied: Your account does not have administrator privileges in Supabase.', 'warning');
-      handleNavigate('admin');
+      handleNavigate('admin-console');
     }
   };
 
@@ -414,7 +414,7 @@ export const Navbar: React.FC = () => {
                 <button
                   onClick={handleAdminClick}
                   className={`hidden md:flex px-3 py-1.5 rounded-lg text-xs font-bold transition-all items-center gap-1.5 cursor-pointer shadow-2xs ${
-                    currentView === 'admin'
+                    currentView === 'admin-console'
                       ? 'bg-amber-500 text-slate-950 font-black'
                       : 'bg-amber-100 hover:bg-amber-200 text-amber-950 border border-amber-300'
                   }`}
@@ -922,7 +922,7 @@ export const Navbar: React.FC = () => {
                           handleAdminClick();
                         }}
                         className={`w-full text-left px-3 py-2 rounded-lg text-xs font-bold flex items-center justify-between transition-colors cursor-pointer ${
-                          currentView === 'admin'
+                          currentView === 'admin-console'
                             ? 'bg-amber-500 text-slate-950'
                             : 'bg-amber-50 hover:bg-amber-100 text-amber-950 border border-amber-200/80'
                         }`}
@@ -1128,7 +1128,7 @@ export const Navbar: React.FC = () => {
                       {currentUser?.role === 'admin' && (
                         <button 
                           onClick={handleAdminClick} 
-                          className={`w-full text-left py-2 px-3 rounded-lg hover:bg-amber-50 text-xs font-semibold flex items-center gap-2 cursor-pointer ${currentView === 'admin' ? 'text-amber-800 bg-amber-50' : 'text-amber-700'}`}
+                          className={`w-full text-left py-2 px-3 rounded-lg hover:bg-amber-50 text-xs font-semibold flex items-center gap-2 cursor-pointer ${currentView === 'admin-console' ? 'text-amber-800 bg-amber-50' : 'text-amber-700'}`}
                         >
                           <ShieldCheck className="w-3.5 h-3.5 text-amber-600" />
                           <span>Admin Operations</span>

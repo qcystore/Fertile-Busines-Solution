@@ -42,7 +42,8 @@ export function parsePath(pathname: string, search: string): RouteMatch {
     return { view: 'admin-console', path: '/admin/console', params: {}, searchParams };
   }
   if (cleanPath === '/admin') {
-    return { view: 'admin', path: '/admin', params: {}, searchParams };
+    // The old /admin page is retired: it now opens the admin console.
+    return { view: 'admin-console', path: '/admin/console', params: {}, searchParams };
   }
 
   // Dynamic /product/:id match

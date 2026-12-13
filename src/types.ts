@@ -88,6 +88,7 @@ export interface QuoteRequest {
   specialInstructions?: string;
   status: QuoteStatus;
   paymentStatus?: PaymentStatus;
+  amountPaid?: number;
   assignedEngineer?: string;
   estimatedTotal: number;
   formalQuotationUrl?: string;

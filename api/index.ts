@@ -2296,6 +2296,7 @@ const ALLOWED_PAYMENT_STATUSES = new Set(['unpaid', 'partial', 'paid', 'refunded
 interface OrderStoredMeta {
   orderStatus?: string;
   paymentStatus?: string;
+  amountPaid?: string;
   confirmedAt?: string;
   paidAt?: string;
   dispatchedAt?: string;
@@ -2334,6 +2335,13 @@ function verifyOrderTrackToken(orderId: string, referenceNumber: string, token: 
   }
 }
 
+// Amount paid so far. Older orders without a stored amount count as fully paid or unpaid by status.
+function amountPaidFor(meta: OrderStoredMeta, paymentStatus: string, total: number): number {
+  if (meta.amountPaid !== undefined && Number.isFinite(Number(meta.amountPaid))) return Number(meta.amountPaid);
+  if (paymentStatus === 'paid') return total;
+  return 0;
+}
+
 function parseOrderInstructionsMeta(raw: unknown): { cleanInstructions: string; meta: OrderStoredMeta } {
   if (typeof raw !== 'string' || !raw) {
     return { cleanInstructions: '', meta: {} };
@@ -2360,6 +2368,7 @@ function encodeOrderInstructionsMeta(cleanInstructions: string, meta: OrderStore
   const compactMeta: Record<string, string> = {};
   if (meta.orderStatus) compactMeta.orderStatus = meta.orderStatus;
   if (meta.paymentStatus) compactMeta.paymentStatus = meta.paymentStatus;
+  if (meta.amountPaid !== undefined) compactMeta.amountPaid = meta.amountPaid;
   if (meta.confirmedAt) compactMeta.confirmedAt = meta.confirmedAt;
   if (meta.paidAt) compactMeta.paidAt = meta.paidAt;
   if (meta.dispatchedAt) compactMeta.dispatchedAt = meta.dispatchedAt;
@@ -2489,6 +2498,7 @@ async function hydrateOrdersWithItems(adminClient: SupabaseClient, quoteRows: an
       specialInstructions: cleanInstructions,
       status: effectiveStatus,
       paymentStatus: effectivePayment,
+      amountPaid: amountPaidFor(meta, effectivePayment, Number(row.estimated_total) || 0),
       assignedEngineer: row.assigned_engineer || 'Central Sales & Dispatch Desk',
       estimatedTotal: Number(row.estimated_total) || 0,
       formalQuotationUrl: row.formal_quotation_url || undefined,
@@ -2843,6 +2853,14 @@ app.patch('/api/admin/orders/:id/status', requireAdmin, async (req, res) => {
 
     const requestedStatus = typeof req.body?.status === 'string' ? req.body.status.trim() : '';
     const requestedPayment = typeof req.body?.paymentStatus === 'string' ? req.body.paymentStatus.trim() : undefined;
+    const rawAmountPaid = req.body?.amountPaid;
+    const requestedAmountPaid =
+      rawAmountPaid === undefined || rawAmountPaid === null || rawAmountPaid === ''
+        ? undefined
+        : Number(rawAmountPaid);
+    if (requestedAmountPaid !== undefined && (!Number.isFinite(requestedAmountPaid) || requestedAmountPaid < 0)) {
+      return res.status(400).json({ error: 'Amount paid must be zero or more.' });
+    }
     const assignedEngineer =
       typeof req.body?.assignedEngineer === 'string' ? req.body.assignedEngineer.trim().slice(0, 120) : undefined;
     const adminNote =
@@ -2879,10 +2897,33 @@ app.patch('/api/admin/orders/:id/status', requireAdmin, async (req, res) => {
         error: `Order is ${currentStatus} and cannot be reopened as ${nextStatus}.`,
       });
     }
+    const orderTotal = Number(existing.estimated_total) || 0;
+    if (requestedAmountPaid !== undefined && requestedAmountPaid > orderTotal + 0.005) {
+      return res.status(400).json({ error: 'Amount paid cannot be more than the order total.' });
+    }
     let nextPaymentStatus = requestedPayment ?? meta.paymentStatus ?? (nextStatus === 'paid' ? 'paid' : 'unpaid');
     if (requestedStatus === 'paid' && !requestedPayment) {
       nextPaymentStatus = 'paid';
     }
+    // Recording an amount sets the payment state from the balance, unless a status was chosen explicitly.
+    if (requestedAmountPaid !== undefined && !requestedPayment && requestedStatus !== 'paid') {
+      nextPaymentStatus =
+        requestedAmountPaid >= orderTotal - 0.005 && orderTotal > 0
+          ? 'paid'
+          : requestedAmountPaid > 0
+          ? 'partial'
+          : 'unpaid';
+    }
+    const nextAmountPaid =
+      requestedAmountPaid !== undefined
+        ? requestedAmountPaid
+        : nextPaymentStatus === 'paid'
+        ? orderTotal
+        : nextPaymentStatus === 'unpaid'
+        ? 0
+        : meta.amountPaid !== undefined
+        ? Number(meta.amountPaid)
+        : undefined;
 
     const nextMeta: OrderStoredMeta = {
       ...meta,
@@ -2900,6 +2941,7 @@ app.patch('/api/admin/orders/:id/status', requireAdmin, async (req, res) => {
           : meta.paidAt,
       dispatchedAt: nextStatus === 'dispatched' ? meta.dispatchedAt || nowIso : meta.dispatchedAt,
       deliveredAt: nextStatus === 'delivered' ? meta.deliveredAt || nowIso : meta.deliveredAt,
+      amountPaid: nextAmountPaid !== undefined ? String(Math.round(nextAmountPaid * 100) / 100) : undefined,
       adminNote: adminNote !== undefined ? adminNote : meta.adminNote,
       updatedBy: String(res.locals.adminEmail || 'admin').slice(0, 160),
       updatedAt: nowIso,

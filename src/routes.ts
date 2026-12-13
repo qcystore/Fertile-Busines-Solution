@@ -10,7 +10,7 @@ export const ROUTES = {
   DEPOT_CONTACT_ALT: '/depot-contact',
   AUTH: '/auth',
   LOGIN: '/login',
-  ADMIN: '/admin',
+  ADMIN: '/admin/console',
 } as const;
 
 export type RoutePath = typeof ROUTES[keyof typeof ROUTES];

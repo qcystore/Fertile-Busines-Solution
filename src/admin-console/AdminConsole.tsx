@@ -154,9 +154,14 @@ export default function AdminConsole() {
       if (body.status === 'paid') patch.paymentStatus = 'paid';
     }
     if (body.paymentStatus) patch.paymentStatus = body.paymentStatus as PaymentStatus;
+    if (body.amountPaid !== undefined) {
+      const amt = Number(body.amountPaid);
+      patch.amountPaid = amt;
+      patch.paymentStatus = amt >= (prev.estimatedTotal || 0) - 0.005 ? 'paid' : amt > 0 ? 'partial' : 'unpaid';
+    }
     if (body.adminNote !== undefined) patch.adminNote = body.adminNote;
     if (body.assignedEngineer !== undefined) patch.assignedEngineer = body.assignedEngineer;
-    const okMessage = body.status || body.paymentStatus ? null : 'Saved';
+    const okMessage = body.status || body.paymentStatus || body.amountPaid !== undefined ? null : 'Saved';
     optimistic(
       () => setOrders((list) => list.map((o) => (o.id === id ? { ...o, ...patch } : o))),
       () => setOrders((list) => list.map((o) => (o.id === id ? prev : o))),
@@ -168,7 +173,7 @@ export default function AdminConsole() {
       okMessage,
       (data) => {
         if (data?.order) setOrders((list) => list.map((o) => (o.id === id ? data.order : o)));
-        if (body.status || body.paymentStatus) showToast(`Order ${prev.referenceNumber} updated`, 'success');
+        if (body.status || body.paymentStatus || body.amountPaid !== undefined) showToast(`Order ${prev.referenceNumber} updated`, 'success');
       }
     );
   };
@@ -574,7 +579,7 @@ function HomeView({ stats, orders, onOpenOrders }: { stats: any; orders: QuoteRe
                   const s = getOrderStatusMeta(o.status);
                   return (
                     <tr key={o.id} className="border-b border-slate-100 last:border-0">
-                      <td className="py-2.5 font-mono font-semibold text-slate-900">{o.referenceNumber}</td>
+                      <td className="py-2.5 font-semibold text-slate-900">{o.referenceNumber}</td>
                       <td className="py-2.5 text-slate-700 truncate max-w-[200px]">{o.companyName || o.contactName}</td>
                       <td className="py-2.5 text-slate-500">{new Date(o.createdAt).toLocaleDateString()}</td>
                       <td className="py-2.5"><span className={`px-2 py-0.5 rounded text-[11px] font-bold ${s.badgeClass}`}>{s.label}</span></td>
@@ -684,7 +689,7 @@ function OrdersView({
                   <tr className="hover:bg-slate-50/70">
                     <td className="px-4 py-3">
                       <button onClick={() => setOpenId(open ? null : o.id)} className="text-left">
-                        <div className="font-mono font-semibold text-slate-900">{o.referenceNumber}</div>
+                        <div className="font-semibold text-slate-900">{o.referenceNumber}</div>
                         <div className="text-xs text-slate-500">{new Date(o.createdAt).toLocaleDateString()}</div>
                       </button>
                     </td>
@@ -706,16 +711,7 @@ function OrdersView({
                       </select>
                     </td>
                     <td className="px-4 py-3">
-                      <select
-                        disabled={busy}
-                        value={o.paymentStatus || 'unpaid'}
-                        onChange={(e) => onUpdate(o.id, { paymentStatus: e.target.value as PaymentStatus })}
-                        className={`px-2 py-1 text-xs font-semibold rounded border border-slate-200 disabled:opacity-60 ${pMeta.className}`}
-                      >
-                        {PAYMENT_STATUS_LIST.map((p) => (
-                          <option key={p.value} value={p.value}>{p.label}</option>
-                        ))}
-                      </select>
+                      <PaymentCell order={o} busy={busy} onUpdate={onUpdate} />
                     </td>
                     <td className="px-4 py-3 text-right">
                       <button
@@ -1448,6 +1444,56 @@ function CategoriesView({
           })}
         </AnimatePresence>
       </motion.div>
+    </div>
+  );
+}
+
+function PaymentCell({ order, busy, onUpdate }: { order: QuoteRequest; busy: boolean; onUpdate: (id: string, body: Record<string, string>) => void }) {
+  const [amount, setAmount] = useState('');
+  const total = order.estimatedTotal || 0;
+  const paid = order.amountPaid ?? (order.paymentStatus === 'paid' ? total : 0);
+  const balance = Math.max(0, total - paid);
+  const pMeta = getPaymentStatusMeta(order.paymentStatus);
+  const record = () => {
+    const n = Number(amount);
+    if (!amount.trim() || !Number.isFinite(n) || n <= 0) return;
+    if (n > balance + 0.005) return;
+    setAmount('');
+    onUpdate(order.id, { amountPaid: String(paid + n) });
+  };
+  return (
+    <div className="space-y-1.5 min-w-[160px]">
+      <select
+        disabled={busy}
+        value={order.paymentStatus || 'unpaid'}
+        onChange={(e) => onUpdate(order.id, { paymentStatus: e.target.value as PaymentStatus })}
+        className={`px-2 py-1 text-xs font-semibold rounded border border-slate-200 disabled:opacity-60 ${pMeta.className}`}
+      >
+        {PAYMENT_STATUS_LIST.map((p) => (
+          <option key={p.value} value={p.value}>{p.label}</option>
+        ))}
+      </select>
+      {order.paymentStatus !== 'refunded' && order.status !== 'cancelled' && (
+        <div className="text-[11px] text-slate-600 tabular-nums">
+          Paid {ghs(paid)} · <span className={balance > 0 ? 'font-semibold text-rose-700' : 'text-emerald-700 font-semibold'}>Balance {ghs(balance)}</span>
+        </div>
+      )}
+      {balance > 0 && order.status !== 'cancelled' && (
+        <div className="flex gap-1">
+          <input
+            type="number"
+            min="0"
+            step="0.01"
+            value={amount}
+            disabled={busy}
+            onChange={(e) => setAmount(e.target.value)}
+            placeholder="Amount received"
+            aria-label="Amount received"
+            className="w-full px-2 py-1 text-xs border border-slate-300 rounded tabular-nums"
+          />
+          <button onClick={record} disabled={busy || !amount} className="px-2 py-1 text-xs font-semibold text-white bg-[#002D5B] rounded disabled:opacity-40">Record</button>
+        </div>
+      )}
     </div>
   );
 }

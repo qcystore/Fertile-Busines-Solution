@@ -116,12 +116,6 @@ const MainContent: React.FC = () => {
             <AdminConsole />
           </Suspense>
         );
-      case 'admin':
-        return (
-          <Suspense fallback={<AllProductsSkeleton />}>
-            <AdminConsole />
-          </Suspense>
-        );
       default:
         return (
           <Suspense fallback={<AllProductsSkeleton />}>
