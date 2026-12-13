@@ -103,6 +103,7 @@ async function requireAdmin(req: Request, res: Response, next: NextFunction) {
     }
 
     res.locals.adminEmail = userData.user.email || userData.user.id;
+    res.locals.adminUserId = userData.user.id;
     return next();
   } catch (err: any) {
     return res.status(500).json({ error: err?.message || 'Failed to verify administrator session' });
@@ -2946,6 +2947,93 @@ app.patch('/api/admin/orders/:id/status', requireAdmin, async (req, res) => {
     return res.json({ success: true, order: hydrated[0] });
   } catch (err: any) {
     return res.status(500).json({ error: err?.message || 'Failed to update order status' });
+  }
+});
+
+// Wholesale credit applications: list for review
+app.get('/api/admin/wholesale-applications', requireAdmin, async (_req, res) => {
+  const adminClient = getAdminSupabase();
+  if (!adminClient) {
+    return res.status(500).json({ error: 'Supabase service role client not configured' });
+  }
+  try {
+    const { data, error } = await adminClient
+      .from('wholesale_applications')
+      .select('*')
+      .order('submitted_at', { ascending: false })
+      .limit(250);
+    if (error) throw error;
+    return res.json({ success: true, applications: data || [] });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'Failed to load applications' });
+  }
+});
+
+// Wholesale applications: change review status; approving verifies the linked account
+app.patch('/api/admin/wholesale-applications/:id', requireAdmin, async (req, res) => {
+  const adminClient = getAdminSupabase();
+  if (!adminClient) {
+    return res.status(500).json({ error: 'Supabase service role client not configured' });
+  }
+  const appId = String(req.params.id || '').trim();
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(appId)) {
+    return res.status(400).json({ error: 'Valid application ID is required.' });
+  }
+  const status = typeof req.body?.status === 'string' ? req.body.status.trim() : '';
+  if (!['submitted', 'under_review', 'approved', 'rejected'].includes(status)) {
+    return res.status(400).json({ error: 'Unsupported application status.' });
+  }
+  const reviewNotes = typeof req.body?.reviewNotes === 'string' ? req.body.reviewNotes.trim().slice(0, 500) : undefined;
+
+  try {
+    const { data: updated, error } = await adminClient
+      .from('wholesale_applications')
+      .update({
+        status,
+        ...(reviewNotes !== undefined ? { review_notes: reviewNotes } : {}),
+        reviewed_by: res.locals.adminUserId || null,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', appId)
+      .select('*')
+      .single();
+    if (error || !updated) throw error || new Error('Application not found');
+
+    if (updated.user_id && (status === 'approved' || status === 'rejected')) {
+      await adminClient
+        .from('profiles')
+        .update({
+          is_wholesale_verified: status === 'approved',
+          ...(status === 'approved' ? { role: 'contractor' } : {}),
+        })
+        .eq('id', updated.user_id);
+    }
+    return res.json({ success: true, application: updated });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'Failed to update application' });
+  }
+});
+
+// Users: toggle wholesale verification
+app.patch('/api/admin/users/:id/wholesale', requireAdmin, async (req, res) => {
+  const adminClient = getAdminSupabase();
+  if (!adminClient) {
+    return res.status(500).json({ error: 'Supabase service role client not configured' });
+  }
+  const userId = String(req.params.id || '').trim();
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(userId)) {
+    return res.status(400).json({ error: 'Valid user ID is required.' });
+  }
+  const verified = req.body?.verified === true;
+  try {
+    const { error } = await adminClient
+      .from('profiles')
+      .update({ is_wholesale_verified: verified })
+      .eq('id', userId);
+    if (error) throw error;
+    return res.json({ success: true });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'Failed to update user' });
   }
 });
 

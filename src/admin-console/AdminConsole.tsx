@@ -1,12 +1,32 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { LayoutDashboard, ClipboardList, Wallet, Users, Trash2, Download, RefreshCw, Search, Loader2, LogOut, Package, Tags } from 'lucide-react';
+import { LayoutDashboard, ClipboardList, Wallet, Users, Trash2, Download, RefreshCw, Search, Loader2, LogOut, Package, Tags, BadgeCheck, Check, X } from 'lucide-react';
 import { useQuote } from '../context/QuoteContext';
 import { getSupabaseAccessToken } from '../lib/supabase';
 import { ORDER_STATUS_LIST, PAYMENT_STATUS_LIST, getOrderStatusMeta, getPaymentStatusMeta } from '../lib/orderStatus';
 import { QuoteRequest, QuoteStatus, PaymentStatus, Product } from '../types';
 import { getPaginatedProducts } from '../lib/supabase';
 
-type Tab = 'home' | 'orders' | 'products' | 'categories' | 'financials' | 'users';
+type Tab = 'home' | 'orders' | 'products' | 'categories' | 'wholesale' | 'financials' | 'users';
+
+interface WholesaleApp {
+  id: string;
+  user_id?: string | null;
+  company_legal_name: string;
+  trading_name?: string | null;
+  rgd_number: string;
+  tin_number: string;
+  contact_person: string;
+  job_title: string;
+  email: string;
+  phone: string;
+  business_address: string;
+  business_type: string;
+  estimated_monthly_volume?: string | null;
+  trade_credit_requested?: string | null;
+  status: 'submitted' | 'under_review' | 'approved' | 'rejected';
+  review_notes?: string | null;
+  submitted_at?: string;
+}
 
 interface AdminCategory {
   id: string;
@@ -33,6 +53,7 @@ const NAV: { id: Tab; label: string; icon: React.ElementType }[] = [
   { id: 'orders', label: 'Orders & RFQs', icon: ClipboardList },
   { id: 'products', label: 'Products', icon: Package },
   { id: 'categories', label: 'Categories', icon: Tags },
+  { id: 'wholesale', label: 'Wholesale Applications', icon: BadgeCheck },
   { id: 'financials', label: 'Financials', icon: Wallet },
   { id: 'users', label: 'Users', icon: Users },
 ];
@@ -56,6 +77,7 @@ export default function AdminConsole() {
   const [orders, setOrders] = useState<QuoteRequest[]>([]);
   const [users, setUsers] = useState<AdminUser[]>([]);
   const [categories, setCategories] = useState<AdminCategory[]>([]);
+  const [applications, setApplications] = useState<WholesaleApp[]>([]);
   const [loading, setLoading] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -69,6 +91,8 @@ export default function AdminConsole() {
         adminFetch('/api/admin/users'),
         adminFetch('/api/admin/categories'),
       ]);
+      const wa = await adminFetch('/api/admin/wholesale-applications').catch(() => ({ applications: [] }));
+      setApplications(wa.applications || []);
       setOrders(o.orders || []);
       setUsers(u.users || []);
       setCategories(c.categories || []);
@@ -92,6 +116,54 @@ export default function AdminConsole() {
       });
       setOrders((prev) => prev.map((o) => (o.id === id ? data.order : o)));
       showToast(`Order ${data.order.referenceNumber} updated`, 'success');
+    } catch (err: any) {
+      showToast(err.message, 'warning');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const updateApplication = async (id: string, status: string, reviewNotes?: string) => {
+    setBusyId(id);
+    try {
+      const data = await adminFetch(`/api/admin/wholesale-applications/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status, reviewNotes }),
+      });
+      setApplications((prev) => prev.map((a) => (a.id === id ? data.application : a)));
+      showToast(`Application marked ${status.replace('_', ' ')}`, 'success');
+      loadAll();
+    } catch (err: any) {
+      showToast(err.message, 'warning');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const setWholesale = async (u: AdminUser, verified: boolean) => {
+    setBusyId(u.id);
+    try {
+      await adminFetch(`/api/admin/users/${encodeURIComponent(u.id)}/wholesale`, {
+        method: 'PATCH',
+        body: JSON.stringify({ verified }),
+      });
+      setUsers((prev) => prev.map((x) => (x.id === u.id ? { ...x, is_wholesale_verified: verified } : x)));
+      showToast(`${u.full_name || u.email} ${verified ? 'verified for wholesale' : 'wholesale access removed'}`, 'success');
+    } catch (err: any) {
+      showToast(err.message, 'warning');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const setRole = async (u: AdminUser, role: 'admin' | 'retail') => {
+    const msg = role === 'admin' ? `Make ${u.full_name || u.email} an admin?` : `Remove admin access from ${u.full_name || u.email}?`;
+    if (!window.confirm(msg)) return;
+    setBusyId(u.id);
+    try {
+      await adminFetch('/api/admin/set-role', { method: 'POST', body: JSON.stringify({ userId: u.id, role }) });
+      setUsers((prev) => prev.map((x) => (x.id === u.id ? { ...x, is_admin: role === 'admin', role } : x)));
+      showToast('Role updated', 'success');
     } catch (err: any) {
       showToast(err.message, 'warning');
     } finally {
@@ -213,6 +285,8 @@ export default function AdminConsole() {
           <HomeView stats={stats} orders={orders} onOpenOrders={() => setTab('orders')} />
         ) : tab === 'orders' ? (
           <OrdersView orders={orders} busyId={busyId} onUpdate={updateOrder} onDelete={deleteOrder} onExport={exportCsv} />
+        ) : tab === 'wholesale' ? (
+          <WholesaleView apps={applications} busyId={busyId} onUpdate={updateApplication} />
         ) : tab === 'products' ? (
           <ProductsView onNotify={showToast} categories={categories} onReload={loadAll} />
         ) : tab === 'categories' ? (
@@ -220,7 +294,7 @@ export default function AdminConsole() {
         ) : tab === 'financials' ? (
           <FinancialsView orders={orders} stats={stats} />
         ) : (
-          <UsersView users={users} />
+          <UsersView users={users} busyId={busyId} onWholesale={setWholesale} onRole={setRole} />
         )}
       </main>
     </div>
@@ -431,6 +505,7 @@ function OrdersView({
                             ))}
                           </div>
                         </div>
+                        <OrderNotes order={o} busy={busy} onSave={(body) => onUpdate(o.id, body)} />
                       </td>
                     </tr>
                   )}
@@ -473,7 +548,17 @@ function FinancialsView({ orders, stats }: { orders: QuoteRequest[]; stats: any 
   );
 }
 
-function UsersView({ users }: { users: AdminUser[] }) {
+function UsersView({
+  users,
+  busyId,
+  onWholesale,
+  onRole,
+}: {
+  users: AdminUser[];
+  busyId: string | null;
+  onWholesale: (u: AdminUser, verified: boolean) => void;
+  onRole: (u: AdminUser, role: 'admin' | 'retail') => void;
+}) {
   const [query, setQuery] = useState('');
   const filtered = users.filter((u) =>
     [u.full_name, u.email, u.company_name, u.phone].some((v) => (v || '').toLowerCase().includes(query.trim().toLowerCase()))
@@ -494,26 +579,36 @@ function UsersView({ users }: { users: AdminUser[] }) {
               <th className="text-left font-semibold px-4 py-2.5">Company</th>
               <th className="text-left font-semibold px-4 py-2.5">Contact</th>
               <th className="text-left font-semibold px-4 py-2.5">Access</th>
-              <th className="text-left font-semibold px-4 py-2.5">Joined</th>
+              <th className="text-right font-semibold px-4 py-2.5">Actions</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
-            {filtered.map((u) => (
-              <tr key={u.id} className="hover:bg-slate-50/70">
-                <td className="px-4 py-3 font-medium text-slate-900">{u.full_name || '—'}</td>
-                <td className="px-4 py-3 text-slate-600">{u.company_name || '—'}</td>
-                <td className="px-4 py-3 text-slate-600">
-                  <div>{u.email || '—'}</div>
-                  <div className="text-xs text-slate-500">{u.phone || ''}</div>
-                </td>
-                <td className="px-4 py-3 space-x-1">
-                  {u.is_admin && <span className="px-2 py-0.5 rounded text-[11px] font-bold bg-purple-100 text-purple-900">Admin</span>}
-                  {u.is_wholesale_verified && <span className="px-2 py-0.5 rounded text-[11px] font-bold bg-emerald-100 text-emerald-900">Wholesale</span>}
-                  {!u.is_admin && !u.is_wholesale_verified && <span className="px-2 py-0.5 rounded text-[11px] bg-slate-100 text-slate-600">Retail</span>}
-                </td>
-                <td className="px-4 py-3 text-slate-500 text-xs">{u.created_at ? new Date(u.created_at).toLocaleDateString() : '—'}</td>
-              </tr>
-            ))}
+            {filtered.map((u) => {
+              const busy = busyId === u.id;
+              return (
+                <tr key={u.id} className="hover:bg-slate-50/70">
+                  <td className="px-4 py-3 font-medium text-slate-900">{u.full_name || '—'}</td>
+                  <td className="px-4 py-3 text-slate-600">{u.company_name || '—'}</td>
+                  <td className="px-4 py-3 text-slate-600">
+                    <div>{u.email || '—'}</div>
+                    <div className="text-xs text-slate-500">{u.phone || ''}</div>
+                  </td>
+                  <td className="px-4 py-3 space-x-1">
+                    {u.is_admin && <span className="px-2 py-0.5 rounded text-[11px] font-bold bg-purple-100 text-purple-900">Admin</span>}
+                    {u.is_wholesale_verified && <span className="px-2 py-0.5 rounded text-[11px] font-bold bg-emerald-100 text-emerald-900">Wholesale</span>}
+                    {!u.is_admin && !u.is_wholesale_verified && <span className="px-2 py-0.5 rounded text-[11px] bg-slate-100 text-slate-600">Retail</span>}
+                  </td>
+                  <td className="px-4 py-3 text-right whitespace-nowrap space-x-1">
+                    <button disabled={busy} onClick={() => onWholesale(u, !u.is_wholesale_verified)} className="px-2.5 py-1.5 text-xs font-semibold border border-slate-300 rounded-lg bg-white hover:bg-slate-50 disabled:opacity-40">
+                      {u.is_wholesale_verified ? 'Remove wholesale' : 'Verify wholesale'}
+                    </button>
+                    <button disabled={busy} onClick={() => onRole(u, u.is_admin ? 'retail' : 'admin')} className="px-2.5 py-1.5 text-xs font-semibold border border-slate-300 rounded-lg bg-white hover:bg-slate-50 disabled:opacity-40">
+                      {u.is_admin ? 'Remove admin' : 'Make admin'}
+                    </button>
+                  </td>
+                </tr>
+              );
+            })}
             {filtered.length === 0 && (
               <tr>
                 <td colSpan={5} className="px-4 py-8 text-center text-slate-500">No users match.</td>
@@ -525,7 +620,6 @@ function UsersView({ users }: { users: AdminUser[] }) {
     </div>
   );
 }
-
 
 const emptyProduct = {
   id: '', sku: '', name: '', brand: '', category: '', subcategory: '',
@@ -889,6 +983,98 @@ function CategoriesView({
           </div>
         ))}
       </div>
+    </div>
+  );
+}
+
+function OrderNotes({
+  order,
+  busy,
+  onSave,
+}: {
+  order: QuoteRequest;
+  busy: boolean;
+  onSave: (body: Record<string, string>) => void;
+}) {
+  const [note, setNote] = useState(order.adminNote || '');
+  const [engineer, setEngineer] = useState(order.assignedEngineer || '');
+  return (
+    <div className="mt-4 grid md:grid-cols-2 gap-3 border-t border-slate-200 pt-4">
+      <label className="text-xs text-slate-600 space-y-1">
+        <span className="font-semibold">Note visible to customer</span>
+        <div className="flex gap-2">
+          <input value={note} onChange={(e) => setNote(e.target.value)} className="flex-1 px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg" />
+          <button disabled={busy || note === (order.adminNote || '')} onClick={() => onSave({ adminNote: note })} className="px-3 py-1.5 text-xs font-semibold border border-slate-300 rounded-lg bg-white disabled:opacity-40">Save</button>
+        </div>
+      </label>
+      <label className="text-xs text-slate-600 space-y-1">
+        <span className="font-semibold">Assigned to</span>
+        <div className="flex gap-2">
+          <input value={engineer} onChange={(e) => setEngineer(e.target.value)} className="flex-1 px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg" />
+          <button disabled={busy || engineer === (order.assignedEngineer || '')} onClick={() => onSave({ assignedEngineer: engineer })} className="px-3 py-1.5 text-xs font-semibold border border-slate-300 rounded-lg bg-white disabled:opacity-40">Save</button>
+        </div>
+      </label>
+    </div>
+  );
+}
+
+function WholesaleView({
+  apps,
+  busyId,
+  onUpdate,
+}: {
+  apps: WholesaleApp[];
+  busyId: string | null;
+  onUpdate: (id: string, status: string, reviewNotes?: string) => void;
+}) {
+  const [notes, setNotes] = useState<Record<string, string>>({});
+  const badge: Record<string, string> = {
+    submitted: 'bg-amber-50 text-amber-900 border-amber-200',
+    under_review: 'bg-slate-100 text-slate-800 border-slate-200',
+    approved: 'bg-emerald-50 text-emerald-900 border-emerald-200',
+    rejected: 'bg-rose-50 text-rose-800 border-rose-200',
+  };
+  if (apps.length === 0) {
+    return <div className="bg-white rounded-xl border border-slate-200 p-8 text-center text-sm text-slate-500">No wholesale applications yet.</div>;
+  }
+  return (
+    <div className="space-y-3">
+      {apps.map((a) => {
+        const busy = busyId === a.id;
+        return (
+          <article key={a.id} className="bg-white rounded-xl border border-slate-200 shadow-2xs p-4 space-y-3">
+            <div className="flex flex-col md:flex-row md:items-start md:justify-between gap-2">
+              <div>
+                <div className="font-semibold text-slate-900">{a.company_legal_name}{a.trading_name ? ` (${a.trading_name})` : ''}</div>
+                <div className="text-xs text-slate-500">{a.contact_person}, {a.job_title} · {a.email} · {a.phone}</div>
+                <div className="text-xs text-slate-500">{a.submitted_at ? new Date(a.submitted_at).toLocaleString() : ''}</div>
+              </div>
+              <span className={`px-2 py-1 rounded border text-xs font-semibold self-start ${badge[a.status] || ''}`}>{a.status.replace('_', ' ')}</span>
+            </div>
+            <dl className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+              <div><dt className="text-slate-500">RGD number</dt><dd className="font-mono">{a.rgd_number}</dd></div>
+              <div><dt className="text-slate-500">TIN</dt><dd className="font-mono">{a.tin_number}</dd></div>
+              <div><dt className="text-slate-500">Business type</dt><dd>{a.business_type}</dd></div>
+              <div><dt className="text-slate-500">Monthly volume</dt><dd>{a.estimated_monthly_volume || '—'}</dd></div>
+              <div className="sm:col-span-2"><dt className="text-slate-500">Address</dt><dd>{a.business_address}</dd></div>
+              <div><dt className="text-slate-500">Credit requested</dt><dd>{a.trade_credit_requested || '—'}</dd></div>
+            </dl>
+            <div className="flex flex-col md:flex-row gap-2 pt-2 border-t border-slate-100">
+              <input
+                value={notes[a.id] ?? a.review_notes ?? ''}
+                onChange={(e) => setNotes((n) => ({ ...n, [a.id]: e.target.value }))}
+                placeholder="Review notes (optional)"
+                className="flex-1 px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg"
+              />
+              <div className="flex gap-2">
+                <button disabled={busy} onClick={() => onUpdate(a.id, 'under_review', notes[a.id])} className="px-3 py-1.5 text-xs font-semibold border border-slate-300 rounded-lg bg-white disabled:opacity-40">Under review</button>
+                <button disabled={busy} onClick={() => onUpdate(a.id, 'approved', notes[a.id])} className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg disabled:opacity-40"><Check className="w-3.5 h-3.5" />Approve</button>
+                <button disabled={busy} onClick={() => onUpdate(a.id, 'rejected', notes[a.id])} className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-50 border border-rose-200 rounded-lg disabled:opacity-40"><X className="w-3.5 h-3.5" />Reject</button>
+              </div>
+            </div>
+          </article>
+        );
+      })}
     </div>
   );
 }
