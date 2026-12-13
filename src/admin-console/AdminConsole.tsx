@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { LayoutDashboard, ClipboardList, Wallet, Users, Trash2, Download, RefreshCw, Search, Loader2, LogOut, Package, Tags, BadgeCheck, Check, X, Settings as SettingsIcon } from 'lucide-react';
+import { LayoutDashboard, ClipboardList, Wallet, Users, Trash2, Download, RefreshCw, Search, Loader2, LogOut, Package, Tags, BadgeCheck, Check, X, Settings as SettingsIcon, Eye, EyeOff } from 'lucide-react';
 import { useQuote } from '../context/QuoteContext';
 import { getSupabaseAccessToken } from '../lib/supabase';
 import { ORDER_STATUS_LIST, PAYMENT_STATUS_LIST, getOrderStatusMeta, getPaymentStatusMeta } from '../lib/orderStatus';
@@ -95,6 +95,7 @@ export default function AdminConsole() {
     setConfirmState(null);
     s?.run();
   };
+  const [productCount, setProductCount] = useState<number | null>(null);
   const [loading, setLoading] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -113,6 +114,12 @@ export default function AdminConsole() {
       setOrders(o.orders || []);
       setUsers(u.users || []);
       setCategories(c.categories || []);
+      try {
+        const pc = await getPaginatedProducts({ page: 1, limit: 1 } as any);
+        setProductCount(pc.total || 0);
+      } catch {
+        setProductCount(null);
+      }
     } catch (err: any) {
       setLoadError(err.message || 'Could not load admin data');
     } finally {
@@ -364,7 +371,15 @@ export default function AdminConsole() {
             <Loader2 className="w-4 h-4 animate-spin" /> Loading admin data…
           </div>
         ) : tab === 'home' ? (
-          <HomeView stats={stats} orders={orders} onOpenOrders={() => setTab('orders')} />
+          <HomeView
+            stats={stats}
+            orders={orders}
+            onOpenOrders={() => setTab('orders')}
+            productCount={productCount}
+            categoryCount={categories.length}
+            userCount={users.length}
+            pendingApplications={applications.filter((a) => a.status === 'submitted' || a.status === 'under_review').length}
+          />
         ) : tab === 'orders' ? (
           <OrdersView orders={orders} busyId={busyId} onUpdate={updateOrder} onDelete={deleteOrder} onExport={exportCsv} />
         ) : tab === 'settings' ? (
@@ -474,7 +489,23 @@ function OrdersAreaChart({ data }: { data: { label: string; count: number; value
   );
 }
 
-function HomeView({ stats, orders, onOpenOrders }: { stats: any; orders: QuoteRequest[]; onOpenOrders: () => void }) {
+function HomeView({
+  stats,
+  orders,
+  onOpenOrders,
+  productCount,
+  categoryCount,
+  userCount,
+  pendingApplications,
+}: {
+  stats: any;
+  orders: QuoteRequest[];
+  onOpenOrders: () => void;
+  productCount: number | null;
+  categoryCount: number;
+  userCount: number;
+  pendingApplications: number;
+}) {
   const recent = [...orders].sort((a, b) => +new Date(b.createdAt) - +new Date(a.createdAt)).slice(0, 6);
   const series = useMemo(() => dailySeries(orders), [orders]);
   const monthValue = series.reduce((s, d) => s + d.value, 0);
@@ -495,6 +526,10 @@ function HomeView({ stats, orders, onOpenOrders }: { stats: any; orders: QuoteRe
         <KpiCard title="Ready to fulfil" value={String(stats.dispatchPending)} hint="Confirmed or paid, not yet dispatched" icon={Package} tone="bg-amber-50 text-amber-700" />
         <KpiCard title="Paid revenue" value={ghs(stats.revenuePaid)} hint={`${stats.paidCount} paid orders`} icon={Wallet} tone="bg-emerald-50 text-emerald-700" />
         <KpiCard title="Outstanding" value={ghs(stats.outstanding)} hint={`${stats.unpaidCount} unpaid orders`} icon={BadgeCheck} tone="bg-rose-50 text-rose-700" />
+        <KpiCard title="Products in catalog" value={productCount === null ? '—' : productCount.toLocaleString()} hint="Live database catalog" icon={Package} tone="bg-indigo-50 text-indigo-700" />
+        <KpiCard title="Categories" value={String(categoryCount)} hint="Top-level categories" icon={Tags} tone="bg-slate-100 text-slate-700" />
+        <KpiCard title="Users" value={String(userCount)} hint="Registered accounts" icon={Users} tone="bg-sky-50 text-sky-700" />
+        <KpiCard title="Wholesale applications" value={String(pendingApplications)} hint="Waiting for review" icon={BadgeCheck} tone="bg-violet-50 text-violet-700" />
       </div>
 
       <div className="grid xl:grid-cols-3 gap-4">
@@ -940,6 +975,29 @@ function ConfirmDialog({
         </motion.div>
       )}
     </AnimatePresence>
+  );
+}
+
+function PasswordInput({ value, onChange, autoComplete }: { value: string; onChange: (v: string) => void; autoComplete: string }) {
+  const [show, setShow] = useState(false);
+  return (
+    <div className="relative">
+      <input
+        type={show ? 'text' : 'password'}
+        autoComplete={autoComplete}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        className="w-full px-3 py-2 pr-10 text-sm border border-slate-300 rounded-lg"
+      />
+      <button
+        type="button"
+        onClick={() => setShow((v) => !v)}
+        aria-label={show ? 'Hide password' : 'Show password'}
+        className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-slate-500 hover:text-slate-800"
+      >
+        {show ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+      </button>
+    </div>
   );
 }
 
@@ -1473,12 +1531,12 @@ function PaymentCell({ order, busy, onUpdate }: { order: QuoteRequest; busy: boo
           <option key={p.value} value={p.value}>{p.label}</option>
         ))}
       </select>
-      {order.paymentStatus !== 'refunded' && order.status !== 'cancelled' && (
+      {order.paymentStatus === 'partial' && order.status !== 'cancelled' && (
         <div className="text-[11px] text-slate-600 tabular-nums">
           Paid {ghs(paid)} · <span className={balance > 0 ? 'font-semibold text-rose-700' : 'text-emerald-700 font-semibold'}>Balance {ghs(balance)}</span>
         </div>
       )}
-      {balance > 0 && order.status !== 'cancelled' && (
+      {order.paymentStatus === 'partial' && balance > 0 && order.status !== 'cancelled' && (
         <div className="flex gap-1">
           <input
             type="number"
@@ -1599,18 +1657,25 @@ function SettingsView({
   onSignOut: () => void;
   onNotify: (m: string, t?: 'success' | 'info' | 'warning') => void;
 }) {
+  const [current, setCurrent] = useState('');
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
   const [saving, setSaving] = useState(false);
 
   const changePassword = async () => {
+    if (!current) return onNotify('Enter your current password', 'warning');
     if (password.length < 8) return onNotify('Password must be at least 8 characters', 'warning');
     if (password !== confirm) return onNotify('The two passwords do not match', 'warning');
     if (!supabase) return onNotify('Account service is not configured', 'warning');
+    if (!currentUser?.email) return onNotify('Could not find your account email', 'warning');
     setSaving(true);
     try {
+      // Confirm the current password first, so someone at an open session cannot change it.
+      const { error: checkErr } = await supabase.auth.signInWithPassword({ email: currentUser.email, password: current });
+      if (checkErr) throw new Error('Your current password is not correct');
       const { error } = await supabase.auth.updateUser({ password });
       if (error) throw error;
+      setCurrent('');
       setPassword('');
       setConfirm('');
       onNotify('Password updated', 'success');
@@ -1641,14 +1706,18 @@ function SettingsView({
       <section className="bg-white rounded-xl border border-slate-200 shadow-2xs p-5 space-y-3">
         <h2 className="font-semibold text-slate-900">Change password</h2>
         <label className="block text-xs text-slate-600 space-y-1">
+          <span className="font-semibold">Current password</span>
+          <PasswordInput value={current} onChange={setCurrent} autoComplete="current-password" />
+        </label>
+        <label className="block text-xs text-slate-600 space-y-1">
           <span className="font-semibold">New password (8+ characters)</span>
-          <input type="password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg" />
+          <PasswordInput value={password} onChange={setPassword} autoComplete="new-password" />
         </label>
         <label className="block text-xs text-slate-600 space-y-1">
           <span className="font-semibold">Confirm new password</span>
-          <input type="password" autoComplete="new-password" value={confirm} onChange={(e) => setConfirm(e.target.value)} className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg" />
+          <PasswordInput value={confirm} onChange={setConfirm} autoComplete="new-password" />
         </label>
-        <button onClick={changePassword} disabled={saving || !password} className="px-4 py-2 text-sm font-semibold text-white bg-[#002D5B] hover:bg-[#001f3f] rounded-lg disabled:opacity-50 flex items-center gap-2">
+        <button onClick={changePassword} disabled={saving || !current || !password} className="px-4 py-2 text-sm font-semibold text-white bg-[#002D5B] hover:bg-[#001f3f] rounded-lg disabled:opacity-50 flex items-center gap-2">
           {saving && <Loader2 className="w-4 h-4 animate-spin" />} Update password
         </button>
       </section>

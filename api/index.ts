@@ -2512,6 +2512,101 @@ async function hydrateOrdersWithItems(adminClient: SupabaseClient, quoteRows: an
 }
 
 // Customer submits an order / RFQ request (authenticated or guest)
+// ---------- Email (Resend) ----------
+// Set RESEND_API_KEY and EMAIL_FROM (a sender on a domain verified in Resend).
+// Optional: ORDER_NOTIFY_EMAIL receives a copy of every new order.
+// Email never blocks an order: failures are logged and the request still succeeds.
+const RESEND_API_KEY = (process.env.RESEND_API_KEY || '').trim();
+const EMAIL_FROM = (process.env.EMAIL_FROM || 'Fertile Business <orders@fertilebusiness.com>').trim();
+const ORDER_NOTIFY_EMAIL = (process.env.ORDER_NOTIFY_EMAIL || '').trim();
+if (!RESEND_API_KEY) {
+  console.warn('RESEND_API_KEY is not set; order emails will not be sent.');
+}
+
+const escapeHtml = (v: unknown) =>
+  String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] as string));
+
+async function sendEmail(to: string, subject: string, html: string): Promise<void> {
+  if (!RESEND_API_KEY || !to) return;
+  try {
+    const res = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${RESEND_API_KEY}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ from: EMAIL_FROM, to: [to], subject, html }),
+    });
+    if (!res.ok) {
+      const detail = await res.text().catch(() => '');
+      console.error(`Resend rejected email to ${to}: ${res.status} ${detail.slice(0, 300)}`);
+    }
+  } catch (err: any) {
+    console.error('Resend request failed:', err?.message || err);
+  }
+}
+
+function emailShell(title: string, body: string): string {
+  return `<div style="font-family:Arial,sans-serif;max-width:560px;margin:0 auto;color:#0f172a">
+<div style="background:#002D5B;color:#fff;padding:16px 20px;border-radius:8px 8px 0 0"><strong>Fertile Business</strong></div>
+<div style="border:1px solid #e2e8f0;border-top:0;padding:20px;border-radius:0 0 8px 8px">
+<h2 style="margin:0 0 12px;font-size:18px">${escapeHtml(title)}</h2>${body}
+<p style="font-size:12px;color:#64748b;margin-top:24px">Questions? Call 0591777898 or reply to this email.</p></div></div>`;
+}
+
+function orderSummaryHtml(order: any): string {
+  const items = (order.items || [])
+    .map((it: any) => `<tr><td style="padding:4px 0">${escapeHtml(it.name || it.sku || 'Item')}</td><td style="text-align:right">${escapeHtml(it.quantity)}</td></tr>`)
+    .join('');
+  return `<table style="width:100%;font-size:14px;border-collapse:collapse">${items}</table>
+<p style="font-size:14px">Estimated total: <strong>GH₵ ${Number(order.estimatedTotal || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong></p>
+<p style="font-size:14px">Fulfilment: ${escapeHtml(order.jobsiteAddress)}</p>`;
+}
+
+function sendOrderReceivedEmails(order: any): void {
+  const ref = escapeHtml(order.referenceNumber);
+  if (order.email && !String(order.email).endsWith('@fertilebusiness.com')) {
+    void sendEmail(
+      order.email,
+      `We received your order ${order.referenceNumber}`,
+      emailShell(
+        `Thanks, ${order.contactName || 'there'}. We have your order.`,
+        `<p style="font-size:14px">Reference <strong>${ref}</strong>. Our sales desk will confirm it shortly.</p>${orderSummaryHtml(order)}`
+      )
+    );
+  }
+  if (ORDER_NOTIFY_EMAIL) {
+    void sendEmail(
+      ORDER_NOTIFY_EMAIL,
+      `New order ${order.referenceNumber}`,
+      emailShell(
+        `New order ${order.referenceNumber}`,
+        `<p style="font-size:14px">${escapeHtml(order.companyName)} · ${escapeHtml(order.contactName)} · ${escapeHtml(order.phone)}</p>${orderSummaryHtml(order)}`
+      )
+    );
+  }
+}
+
+const STATUS_EMAIL_LABELS: Record<string, string> = {
+  confirmed: 'confirmed',
+  approved: 'approved',
+  paid: 'marked as paid',
+  processing: 'being prepared',
+  dispatched: 'dispatched',
+  delivered: 'delivered',
+  cancelled: 'cancelled',
+};
+
+function sendOrderStatusEmail(order: any, status: string): void {
+  const label = STATUS_EMAIL_LABELS[status];
+  if (!label || !order.email || String(order.email).endsWith('@fertilebusiness.com')) return;
+  void sendEmail(
+    order.email,
+    `Order ${order.referenceNumber} is ${label}`,
+    emailShell(
+      `Your order is ${label}`,
+      `<p style="font-size:14px">Reference <strong>${escapeHtml(order.referenceNumber)}</strong> is now ${escapeHtml(label)}.</p>${orderSummaryHtml(order)}`
+    )
+  );
+}
+
 app.post('/api/orders', async (req, res) => {
   const adminClient = getAdminSupabase();
   if (!adminClient) {
@@ -2700,6 +2795,7 @@ app.post('/api/orders', async (req, res) => {
       dto.trackToken = signOrderTrackToken(dto.id, dto.referenceNumber);
     }
 
+    if (dto) sendOrderReceivedEmails(dto);
     return res.status(201).json({ success: true, order: dto });
   } catch (err: any) {
     return res.status(500).json({ error: err?.message || 'Failed to place order' });
@@ -2986,6 +3082,9 @@ app.patch('/api/admin/orders/:id/status', requireAdmin, async (req, res) => {
     }
 
     const hydrated = await hydrateOrdersWithItems(adminClient, [updatedRow]);
+    if (requestedStatus && requestedStatus !== currentStatus && hydrated[0]) {
+      sendOrderStatusEmail(hydrated[0], requestedStatus);
+    }
     return res.json({ success: true, order: hydrated[0] });
   } catch (err: any) {
     return res.status(500).json({ error: err?.message || 'Failed to update order status' });
