@@ -296,7 +296,7 @@ export default function AdminConsole() {
   return (
     <div className="min-h-[100dvh] bg-[#F5F6FA] text-slate-900 flex flex-col md:flex-row">
       {/* Sidebar */}
-      <aside className="md:w-60 shrink-0 bg-white border-b md:border-b-0 md:border-r border-slate-200 flex md:flex-col">
+      <aside className="md:w-60 shrink-0 bg-white border-b md:border-b-0 md:border-r border-slate-200 flex md:flex-col md:sticky md:top-0 md:h-[100dvh]">
         <div className="hidden md:flex items-center gap-2.5 px-5 h-16">
           <span className="w-8 h-8 rounded-lg bg-[#002D5B] text-amber-400 font-black flex items-center justify-center">F</span>
           <div className="leading-tight">
@@ -304,7 +304,7 @@ export default function AdminConsole() {
             <div className="text-[10px] uppercase tracking-wide text-slate-500">Admin console</div>
           </div>
         </div>
-        <nav className="flex md:flex-col gap-1 p-2 md:p-3 overflow-x-auto flex-1">
+        <nav className="flex md:flex-col gap-1 p-2 md:p-3 overflow-x-auto md:overflow-y-auto flex-1 min-h-0">
           {NAV.map((item) => {
             const Icon = item.icon;
             const active = tab === item.id;
