@@ -1,12 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { LayoutDashboard, ClipboardList, Wallet, Users, Trash2, Download, RefreshCw, Search, Loader2, LogOut, Package, Tags, BadgeCheck, Check, X } from 'lucide-react';
+import { LayoutDashboard, ClipboardList, Wallet, Users, Trash2, Download, RefreshCw, Search, Loader2, LogOut, Package, Tags, BadgeCheck, Check, X, Settings as SettingsIcon } from 'lucide-react';
 import { useQuote } from '../context/QuoteContext';
 import { getSupabaseAccessToken } from '../lib/supabase';
 import { ORDER_STATUS_LIST, PAYMENT_STATUS_LIST, getOrderStatusMeta, getPaymentStatusMeta } from '../lib/orderStatus';
 import { QuoteRequest, QuoteStatus, PaymentStatus, Product } from '../types';
-import { getPaginatedProducts } from '../lib/supabase';
+import { getPaginatedProducts, supabase } from '../lib/supabase';
 
-type Tab = 'home' | 'orders' | 'products' | 'categories' | 'wholesale' | 'financials' | 'users';
+type Tab = 'home' | 'orders' | 'products' | 'categories' | 'wholesale' | 'financials' | 'users' | 'settings';
 
 interface WholesaleApp {
   id: string;
@@ -56,6 +56,7 @@ const NAV: { id: Tab; label: string; icon: React.ElementType }[] = [
   { id: 'wholesale', label: 'Wholesale Applications', icon: BadgeCheck },
   { id: 'financials', label: 'Financials', icon: Wallet },
   { id: 'users', label: 'Users', icon: Users },
+  { id: 'settings', label: 'Settings', icon: SettingsIcon },
 ];
 
 const ghs = (n: number) => `GH₵ ${(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -285,6 +286,8 @@ export default function AdminConsole() {
           <HomeView stats={stats} orders={orders} onOpenOrders={() => setTab('orders')} />
         ) : tab === 'orders' ? (
           <OrdersView orders={orders} busyId={busyId} onUpdate={updateOrder} onDelete={deleteOrder} onExport={exportCsv} />
+        ) : tab === 'settings' ? (
+          <SettingsView currentUser={currentUser} onSignOut={() => { logout(); navigateTo('catalog'); }} onNotify={showToast} />
         ) : tab === 'wholesale' ? (
           <WholesaleView apps={applications} busyId={busyId} onUpdate={updateApplication} />
         ) : tab === 'products' ? (
@@ -1075,6 +1078,72 @@ function WholesaleView({
           </article>
         );
       })}
+    </div>
+  );
+}
+
+function SettingsView({
+  currentUser,
+  onSignOut,
+  onNotify,
+}: {
+  currentUser: any;
+  onSignOut: () => void;
+  onNotify: (m: string, t?: 'success' | 'info' | 'warning') => void;
+}) {
+  const [password, setPassword] = useState('');
+  const [confirm, setConfirm] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  const changePassword = async () => {
+    if (password.length < 8) return onNotify('Password must be at least 8 characters', 'warning');
+    if (password !== confirm) return onNotify('The two passwords do not match', 'warning');
+    if (!supabase) return onNotify('Account service is not configured', 'warning');
+    setSaving(true);
+    try {
+      const { error } = await supabase.auth.updateUser({ password });
+      if (error) throw error;
+      setPassword('');
+      setConfirm('');
+      onNotify('Password updated', 'success');
+    } catch (err: any) {
+      onNotify(err?.message || 'Could not update password', 'warning');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="grid gap-4 lg:grid-cols-2 max-w-4xl">
+      <section className="bg-white rounded-xl border border-slate-200 shadow-2xs p-5 space-y-3">
+        <h2 className="font-semibold text-slate-900">Your account</h2>
+        <dl className="grid grid-cols-3 gap-y-2 text-sm">
+          <dt className="text-slate-500">Name</dt>
+          <dd className="col-span-2 text-slate-900">{currentUser?.fullName || currentUser?.name || '—'}</dd>
+          <dt className="text-slate-500">Email</dt>
+          <dd className="col-span-2 text-slate-900 break-all">{currentUser?.email || '—'}</dd>
+          <dt className="text-slate-500">Access</dt>
+          <dd className="col-span-2 text-slate-900">Administrator</dd>
+        </dl>
+        <button onClick={onSignOut} className="mt-2 inline-flex items-center gap-2 px-3 py-2 text-sm font-semibold text-rose-700 border border-rose-200 hover:bg-rose-50 rounded-lg">
+          <LogOut className="w-4 h-4" /> Sign out
+        </button>
+      </section>
+
+      <section className="bg-white rounded-xl border border-slate-200 shadow-2xs p-5 space-y-3">
+        <h2 className="font-semibold text-slate-900">Change password</h2>
+        <label className="block text-xs text-slate-600 space-y-1">
+          <span className="font-semibold">New password (8+ characters)</span>
+          <input type="password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg" />
+        </label>
+        <label className="block text-xs text-slate-600 space-y-1">
+          <span className="font-semibold">Confirm new password</span>
+          <input type="password" autoComplete="new-password" value={confirm} onChange={(e) => setConfirm(e.target.value)} className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg" />
+        </label>
+        <button onClick={changePassword} disabled={saving || !password} className="px-4 py-2 text-sm font-semibold text-white bg-[#002D5B] hover:bg-[#001f3f] rounded-lg disabled:opacity-50 flex items-center gap-2">
+          {saving && <Loader2 className="w-4 h-4 animate-spin" />} Update password
+        </button>
+      </section>
     </div>
   );
 }
