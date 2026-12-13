@@ -1,5 +1,6 @@
 import express, { Request, Response, NextFunction } from 'express';
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
+import crypto from 'crypto';
 
 const app = express();
 
@@ -2266,6 +2267,640 @@ app.post('/api/admin/categories/prune-empty', requireAdmin, async (_req, res) =>
     });
   } catch (err: any) {
     return res.status(500).json({ error: err.message });
+  }
+});
+
+// ============================================================================
+// ORDERS & RFQ LIFECYCLE API (Customer Placement, Live Tracking, Admin Confirmation)
+// ============================================================================
+const ORDMETA_DELIMITER = '||~ordmeta~||';
+const EPHEMERAL_ORDER_HMAC_SECRET = crypto.randomBytes(32).toString('hex');
+
+const ALLOWED_ORDER_STATUSES = new Set([
+  'pending_review',
+  'confirmed',
+  'engineer_assigned',
+  'quote_ready',
+  'paid',
+  'processing',
+  'approved',
+  'dispatched',
+  'delivered',
+  'cancelled',
+]);
+
+const ALLOWED_PAYMENT_STATUSES = new Set(['unpaid', 'partial', 'paid', 'refunded']);
+
+interface OrderStoredMeta {
+  orderStatus?: string;
+  paymentStatus?: string;
+  confirmedAt?: string;
+  paidAt?: string;
+  dispatchedAt?: string;
+  deliveredAt?: string;
+  adminNote?: string;
+}
+
+function getOrderHmacSecret(): string {
+  return process.env.ORDER_TRACK_SECRET || process.env.SUPABASE_SERVICE_ROLE_KEY || EPHEMERAL_ORDER_HMAC_SECRET;
+}
+
+function signOrderTrackToken(orderId: string, referenceNumber: string): string {
+  return crypto
+    .createHmac('sha256', getOrderHmacSecret())
+    .update(`${orderId}:${referenceNumber}`)
+    .digest('hex');
+}
+
+function verifyOrderTrackToken(orderId: string, referenceNumber: string, token: string): boolean {
+  if (!orderId || !referenceNumber || !token || typeof token !== 'string') return false;
+  const expected = signOrderTrackToken(orderId, referenceNumber);
+  if (token.length !== expected.length) return false;
+  try {
+    return crypto.timingSafeEqual(Buffer.from(token, 'utf8'), Buffer.from(expected, 'utf8'));
+  } catch {
+    return false;
+  }
+}
+
+function parseOrderInstructionsMeta(raw: unknown): { cleanInstructions: string; meta: OrderStoredMeta } {
+  if (typeof raw !== 'string' || !raw) {
+    return { cleanInstructions: '', meta: {} };
+  }
+  const idx = raw.indexOf(ORDMETA_DELIMITER);
+  if (idx === -1) {
+    return { cleanInstructions: raw.trim(), meta: {} };
+  }
+  const cleanInstructions = raw.slice(0, idx).trim();
+  const rawJson = raw.slice(idx + ORDMETA_DELIMITER.length).trim();
+  try {
+    const parsed = JSON.parse(rawJson);
+    if (parsed && typeof parsed === 'object') {
+      return { cleanInstructions, meta: parsed as OrderStoredMeta };
+    }
+  } catch {
+    // Ignore malformed metadata
+  }
+  return { cleanInstructions, meta: {} };
+}
+
+function encodeOrderInstructionsMeta(cleanInstructions: string, meta: OrderStoredMeta): string {
+  const clean = (cleanInstructions || '').trim();
+  const compactMeta: Record<string, string> = {};
+  if (meta.orderStatus) compactMeta.orderStatus = meta.orderStatus;
+  if (meta.paymentStatus) compactMeta.paymentStatus = meta.paymentStatus;
+  if (meta.confirmedAt) compactMeta.confirmedAt = meta.confirmedAt;
+  if (meta.paidAt) compactMeta.paidAt = meta.paidAt;
+  if (meta.dispatchedAt) compactMeta.dispatchedAt = meta.dispatchedAt;
+  if (meta.deliveredAt) compactMeta.deliveredAt = meta.deliveredAt;
+  if (meta.adminNote) compactMeta.adminNote = meta.adminNote;
+
+  if (Object.keys(compactMeta).length === 0) return clean;
+  return clean ? `${clean}\n${ORDMETA_DELIMITER}${JSON.stringify(compactMeta)}` : `${ORDMETA_DELIMITER}${JSON.stringify(compactMeta)}`;
+}
+
+function mapStatusToLegacyQuoteEnum(status: string): string {
+  switch (status) {
+    case 'pending_review':
+    case 'engineer_assigned':
+    case 'quote_ready':
+    case 'approved':
+    case 'dispatched':
+    case 'cancelled':
+      return status;
+    case 'confirmed':
+    case 'paid':
+    case 'processing':
+      return 'approved';
+    case 'delivered':
+      return 'dispatched';
+    default:
+      return 'pending_review';
+  }
+}
+
+async function hydrateOrdersWithItems(adminClient: SupabaseClient, quoteRows: any[]): Promise<any[]> {
+  if (!Array.isArray(quoteRows) || quoteRows.length === 0) return [];
+
+  const quoteIds = quoteRows.map((q) => q.id).filter(Boolean);
+  const { data: itemRows } = await adminClient
+    .from('quote_items')
+    .select('id, quote_id, product_id, product_sku, product_name, quantity, unit_price, target_price_note')
+    .in('quote_id', quoteIds);
+
+  const productIds = Array.from(
+    new Set((itemRows || []).map((i: any) => i.product_id).filter((id: unknown) => typeof id === 'string' && id.trim() !== ''))
+  ) as string[];
+
+  const productLookup = new Map<string, any>();
+  if (productIds.length > 0) {
+    const { data: prodRows } = await adminClient
+      .from('products')
+      .select('id, sku, name, brand, image_url, retail_price, wholesale_price, wholesale_moq, depot_location, category_id')
+      .in('id', productIds);
+    for (const p of prodRows || []) {
+      productLookup.set(p.id, p);
+    }
+  }
+
+  const itemsByQuoteId = new Map<string, any[]>();
+  for (const item of (itemRows || []) as any[]) {
+    const prod = item.product_id ? productLookup.get(item.product_id) : undefined;
+    const mappedItem = {
+      product: {
+        id: prod?.id || item.product_id || `sku-${item.product_sku}`,
+        sku: item.product_sku || prod?.sku || 'SKU',
+        name: item.product_name || prod?.name || 'Hardware Item',
+        brand: prod?.brand || 'Fertile',
+        category: '',
+        subcategory: '',
+        retailPrice: Number(prod?.retail_price ?? item.unit_price) || 0,
+        wholesalePrice: Number(prod?.wholesale_price ?? item.unit_price) || 0,
+        wholesaleTiers: [],
+        wholesaleMoq: Number(prod?.wholesale_moq ?? 1) || 1,
+        inventoryCount: 0,
+        stockStatus: 'in-stock' as const,
+        depotLocation: prod?.depot_location || 'Central Depot - Accra',
+        image: prod?.image_url || '',
+        galleryImages: prod?.image_url ? [prod.image_url] : [],
+        shortDescription: '',
+        fullDescription: '',
+        keyFeatures: [],
+        specs: [],
+        certifications: [],
+        warranty: '1-Year Commercial Warranty',
+        leadTimeDays: 1,
+        weightKg: 0,
+      },
+      quantity: Math.max(1, Number(item.quantity) || 1),
+      unitPrice: Number(item.unit_price) || 0,
+      targetPriceNote: item.target_price_note || '',
+    };
+
+    const list = itemsByQuoteId.get(item.quote_id) || [];
+    list.push(mappedItem);
+    itemsByQuoteId.set(item.quote_id, list);
+  }
+
+  return quoteRows.map((row: any) => {
+    const { cleanInstructions, meta } = parseOrderInstructionsMeta(row.special_instructions);
+    const effectiveStatus =
+      meta.orderStatus && ALLOWED_ORDER_STATUSES.has(meta.orderStatus)
+        ? meta.orderStatus
+        : row.status || 'pending_review';
+    const effectivePayment =
+      meta.paymentStatus && ALLOWED_PAYMENT_STATUSES.has(meta.paymentStatus)
+        ? meta.paymentStatus
+        : effectiveStatus === 'paid'
+        ? 'paid'
+        : 'unpaid';
+
+    return {
+      id: row.id,
+      userId: row.user_id || undefined,
+      referenceNumber: row.reference_number,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at || row.created_at,
+      userMode: row.user_mode || 'retail',
+      companyName: row.company_name || 'Direct Customer',
+      contactName: row.contact_name || '',
+      email: row.email || '',
+      phone: row.phone || '',
+      taxId: row.tax_id || '',
+      projectRef: row.project_ref || '',
+      jobsiteAddress: row.jobsite_address || '',
+      city: row.city || 'Accra',
+      targetDeliveryDate: row.target_delivery_date || '',
+      paymentTermsRequested: row.payment_terms_requested || 'Pay on Confirmation / Delivery',
+      items: itemsByQuoteId.get(row.id) || [],
+      specialInstructions: cleanInstructions,
+      status: effectiveStatus,
+      paymentStatus: effectivePayment,
+      assignedEngineer: row.assigned_engineer || 'Central Sales & Dispatch Desk',
+      estimatedTotal: Number(row.estimated_total) || 0,
+      formalQuotationUrl: row.formal_quotation_url || undefined,
+      confirmedAt: meta.confirmedAt,
+      paidAt: meta.paidAt,
+      dispatchedAt: meta.dispatchedAt,
+      deliveredAt: meta.deliveredAt,
+      adminNote: meta.adminNote || '',
+    };
+  });
+}
+
+// Customer submits an order / RFQ request (authenticated or guest)
+app.post('/api/orders', async (req, res) => {
+  const adminClient = getAdminSupabase();
+  if (!adminClient) {
+    return res.status(500).json({ error: 'Supabase service role client not configured on server' });
+  }
+
+  try {
+    const body = req.body || {};
+    const rawItems = Array.isArray(body.items) ? body.items : [];
+    if (rawItems.length === 0 || rawItems.length > 200) {
+      return res.status(400).json({ error: 'Order must contain between 1 and 200 items.' });
+    }
+
+    // Verify optional Supabase Bearer session so user_id is bound securely on the server
+    let verifiedUserId: string | null = null;
+    let verifiedUserEmail = '';
+    const authHeader = req.headers.authorization || '';
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    if (token) {
+      const { data: userData } = await adminClient.auth.getUser(token).catch(() => ({ data: { user: null } }));
+      if (userData?.user?.id) {
+        verifiedUserId = userData.user.id;
+        verifiedUserEmail = userData.user.email || '';
+      }
+    }
+
+    const contactName = String(body.contactName || '').trim().slice(0, 120);
+    const companyName = String(body.companyName || '').trim().slice(0, 140) || contactName || 'Retail Customer';
+    const email = String(body.email || verifiedUserEmail || '').trim().slice(0, 160);
+    const phone = String(body.phone || '').trim().slice(0, 60);
+    const jobsiteAddress = String(body.jobsiteAddress || '').trim().slice(0, 240) || 'Pickup / Accra Delivery';
+    const city = String(body.city || '').trim().slice(0, 80) || 'Accra';
+    const projectRef = String(body.projectRef || '').trim().slice(0, 120);
+    const taxId = String(body.taxId || '').trim().slice(0, 60);
+    const paymentTermsRequested = String(body.paymentTermsRequested || 'Official Proforma Invoice / Payment on Confirmation').trim().slice(0, 120);
+    const userMode = body.userMode === 'wholesale' ? 'wholesale' : 'retail';
+    const cleanSpecial = String(body.specialInstructions || '').replace(ORDMETA_DELIMITER, '').trim().slice(0, 1000);
+    const targetDeliveryDate =
+      typeof body.targetDeliveryDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.targetDeliveryDate.trim())
+        ? body.targetDeliveryDate.trim()
+        : null;
+
+    if (!contactName || (!phone && !email)) {
+      return res.status(400).json({ error: 'Contact name and either phone or email are required.' });
+    }
+
+    // Look up submitted products against Supabase to validate SKUs / IDs cleanly
+    const submittedIds = rawItems
+      .map((i: any) => String(i?.product?.id || '').trim())
+      .filter((id: string) => id && !id.startsWith('prod-imp-') && !id.startsWith('sku-'));
+    const submittedSkus = rawItems
+      .map((i: any) => String(i?.product?.sku || '').trim().toUpperCase())
+      .filter(Boolean);
+
+    const dbProdById = new Map<string, any>();
+    const dbProdBySku = new Map<string, any>();
+    if (submittedIds.length > 0) {
+      const { data: prods } = await adminClient
+        .from('products')
+        .select('id, sku, name, retail_price, wholesale_price')
+        .in('id', submittedIds);
+      for (const p of prods || []) {
+        dbProdById.set(p.id, p);
+        if (p.sku) dbProdBySku.set(String(p.sku).toUpperCase(), p);
+      }
+    }
+    if (submittedSkus.length > 0) {
+      const { data: prodsBySku } = await adminClient
+        .from('products')
+        .select('id, sku, name, retail_price, wholesale_price')
+        .in('sku', submittedSkus);
+      for (const p of prodsBySku || []) {
+        dbProdById.set(p.id, p);
+        if (p.sku) dbProdBySku.set(String(p.sku).toUpperCase(), p);
+      }
+    }
+
+    const sanitizedItems = rawItems.map((item: any) => {
+      const reqId = String(item?.product?.id || '').trim();
+      const reqSku = String(item?.product?.sku || '').trim().toUpperCase();
+      const dbProd = dbProdById.get(reqId) || dbProdBySku.get(reqSku);
+      const quantity = Math.max(1, Math.min(100000, Math.floor(Number(item?.quantity) || 1)));
+      const clientUnitPrice = Number(item?.unitPrice);
+
+      let unitPrice = 0;
+      if (dbProd) {
+        const retailPrice = Math.max(0, Number(dbProd.retail_price) || 0);
+        const wholesalePrice = Math.max(0, Number(dbProd.wholesale_price) || retailPrice);
+        if (userMode === 'wholesale') {
+          const minTierFloor = Math.round(wholesalePrice * 0.75 * 100) / 100;
+          unitPrice =
+            Number.isFinite(clientUnitPrice) && clientUnitPrice >= minTierFloor && clientUnitPrice <= retailPrice
+              ? clientUnitPrice
+              : wholesalePrice;
+        } else {
+          unitPrice = retailPrice;
+        }
+      } else {
+        unitPrice = Number.isFinite(clientUnitPrice) && clientUnitPrice >= 0 ? clientUnitPrice : 0;
+      }
+
+      return {
+        product_id: dbProd ? dbProd.id : null,
+        product_sku: (dbProd?.sku || reqSku || 'ITEM').slice(0, 80),
+        product_name: String(dbProd?.name || item?.product?.name || 'Hardware Item').trim().slice(0, 200),
+        quantity,
+        unit_price: Math.round(unitPrice * 100) / 100,
+        target_price_note: String(item?.targetPriceNote || '').trim().slice(0, 300),
+      };
+    });
+
+    const computedTotal =
+      Math.round(sanitizedItems.reduce((sum: number, it: any) => sum + it.quantity * it.unit_price, 0) * 100) / 100;
+
+    const clientRef = typeof body.referenceNumber === 'string' ? body.referenceNumber.trim().slice(0, 50) : '';
+    const referenceNumber =
+      clientRef && /^RFQ-FBS-\d{4}-[A-Z0-9]{4,10}$/i.test(clientRef)
+        ? clientRef.toUpperCase()
+        : `RFQ-FBS-${new Date().getFullYear()}-${crypto.randomInt(1000, 9999)}${crypto.randomInt(10, 99)}`;
+
+    const encodedInstructions = encodeOrderInstructionsMeta(cleanSpecial, {
+      orderStatus: 'pending_review',
+      paymentStatus: 'unpaid',
+    });
+
+    const { data: insertedOrder, error: orderErr } = await adminClient
+      .from('quote_requests')
+      .insert({
+        reference_number: referenceNumber,
+        user_id: verifiedUserId,
+        user_mode: userMode,
+        company_name: companyName,
+        contact_name: contactName,
+        email: email || 'no-email@fertilebusiness.com',
+        phone: phone || 'N/A',
+        tax_id: taxId || null,
+        project_ref: projectRef || null,
+        jobsite_address: jobsiteAddress,
+        city,
+        target_delivery_date: targetDeliveryDate,
+        payment_terms_requested: paymentTermsRequested,
+        special_instructions: encodedInstructions,
+        status: 'pending_review',
+        assigned_engineer: 'Central Sales & Dispatch Desk',
+        estimated_total: computedTotal,
+      })
+      .select('*')
+      .single();
+
+    if (orderErr) throw orderErr;
+
+    const itemRowsToInsert = sanitizedItems.map((it: any) => ({
+      quote_id: insertedOrder.id,
+      ...it,
+    }));
+
+    const { error: itemsErr } = await adminClient.from('quote_items').insert(itemRowsToInsert);
+    if (itemsErr) {
+      console.warn('Order items insert warning:', itemsErr.message);
+    }
+
+    const hydrated = await hydrateOrdersWithItems(adminClient, [insertedOrder]);
+    const dto = hydrated[0];
+    if (!verifiedUserId && dto?.id && dto?.referenceNumber) {
+      dto.trackToken = signOrderTrackToken(dto.id, dto.referenceNumber);
+    }
+
+    return res.status(201).json({ success: true, order: dto });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'Failed to place order' });
+  }
+});
+
+// Customer fetches their own orders/RFQs from Supabase (authenticated)
+app.get('/api/orders/my', async (req, res) => {
+  const adminClient = getAdminSupabase();
+  if (!adminClient) {
+    return res.status(500).json({ error: 'Supabase service role client not configured on server' });
+  }
+
+  const authHeader = req.headers.authorization || '';
+  const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  if (!token) {
+    return res.status(401).json({ error: 'Sign in required to load your orders.' });
+  }
+
+  try {
+    const { data: userData, error: authErr } = await adminClient.auth.getUser(token);
+    if (authErr || !userData?.user) {
+      return res.status(401).json({ error: 'Invalid or expired session.' });
+    }
+
+    const userId = userData.user.id;
+    const userEmail = (userData.user.email || '').trim();
+
+    const { data: ownedRows, error: ownedErr } = await adminClient
+      .from('quote_requests')
+      .select('*')
+      .eq('user_id', userId)
+      .order('created_at', { ascending: false })
+      .limit(100);
+
+    if (ownedErr) throw ownedErr;
+
+    let guestMatchedRows: any[] = [];
+    if (userEmail) {
+      const { data: emailRows } = await adminClient
+        .from('quote_requests')
+        .select('*')
+        .is('user_id', null)
+        .ilike('email', userEmail)
+        .order('created_at', { ascending: false })
+        .limit(50);
+      if (Array.isArray(emailRows)) {
+        guestMatchedRows = emailRows;
+      }
+    }
+
+    const combinedMap = new Map<string, any>();
+    for (const r of [...(ownedRows || []), ...guestMatchedRows]) {
+      if (r?.id && !combinedMap.has(r.id)) {
+        combinedMap.set(r.id, r);
+      }
+    }
+    const sortedRows = Array.from(combinedMap.values()).sort(
+      (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+    );
+
+    const orders = await hydrateOrdersWithItems(adminClient, sortedRows);
+    return res.json({ success: true, orders });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'Failed to load orders' });
+  }
+});
+
+// Guest browser refreshes live order status using server-issued HMAC tracking tokens
+app.post('/api/orders/track', async (req, res) => {
+  const adminClient = getAdminSupabase();
+  if (!adminClient) {
+    return res.status(500).json({ error: 'Supabase service role client not configured on server' });
+  }
+
+  try {
+    const entries = Array.isArray(req.body?.orders) ? req.body.orders.slice(0, 30) : [];
+    const verifiedIds: string[] = [];
+    const tokenById = new Map<string, string>();
+
+    for (const entry of entries) {
+      const id = typeof entry?.id === 'string' ? entry.id.trim() : '';
+      const ref = typeof entry?.referenceNumber === 'string' ? entry.referenceNumber.trim() : '';
+      const token = typeof entry?.trackToken === 'string' ? entry.trackToken.trim() : '';
+      if (id && ref && token && verifyOrderTrackToken(id, ref, token)) {
+        verifiedIds.push(id);
+        tokenById.set(id, token);
+      }
+    }
+
+    if (verifiedIds.length === 0) {
+      return res.json({ success: true, orders: [] });
+    }
+
+    const { data: rows, error } = await adminClient
+      .from('quote_requests')
+      .select('*')
+      .in('id', verifiedIds)
+      .order('created_at', { ascending: false });
+
+    if (error) throw error;
+
+    const orders = await hydrateOrdersWithItems(adminClient, rows || []);
+    for (const o of orders) {
+      if (o?.id && tokenById.has(o.id)) {
+        o.trackToken = tokenById.get(o.id);
+      }
+    }
+
+    return res.json({ success: true, orders });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'Failed to track orders' });
+  }
+});
+
+// Admin fetches all orders & quotes across all customers
+app.get('/api/admin/orders', requireAdmin, async (_req, res) => {
+  const adminClient = getAdminSupabase();
+  if (!adminClient) {
+    return res.status(500).json({ error: 'Supabase service role client not configured' });
+  }
+
+  try {
+    const { data: rows, error } = await adminClient
+      .from('quote_requests')
+      .select('*')
+      .order('created_at', { ascending: false })
+      .limit(250);
+
+    if (error) throw error;
+
+    const orders = await hydrateOrdersWithItems(adminClient, rows || []);
+    return res.json({ success: true, orders });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'Failed to load orders' });
+  }
+});
+
+// Admin updates order lifecycle status (Confirm, Paid, Processing, Dispatched, Delivered, Cancelled, etc.)
+app.patch('/api/admin/orders/:id/status', requireAdmin, async (req, res) => {
+  const adminClient = getAdminSupabase();
+  if (!adminClient) {
+    return res.status(500).json({ error: 'Supabase service role client not configured' });
+  }
+
+  try {
+    const orderId = String(req.params.id || '').trim();
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(orderId)) {
+      return res.status(400).json({ error: 'Valid order ID is required.' });
+    }
+
+    const requestedStatus = typeof req.body?.status === 'string' ? req.body.status.trim() : '';
+    const requestedPayment = typeof req.body?.paymentStatus === 'string' ? req.body.paymentStatus.trim() : undefined;
+    const assignedEngineer =
+      typeof req.body?.assignedEngineer === 'string' ? req.body.assignedEngineer.trim().slice(0, 120) : undefined;
+    const adminNote =
+      typeof req.body?.adminNote === 'string' ? req.body.adminNote.replace(ORDMETA_DELIMITER, '').trim().slice(0, 500) : undefined;
+
+    if (requestedStatus && !ALLOWED_ORDER_STATUSES.has(requestedStatus)) {
+      return res.status(400).json({ error: `Unsupported order status "${requestedStatus}".` });
+    }
+    if (requestedPayment !== undefined && !ALLOWED_PAYMENT_STATUSES.has(requestedPayment)) {
+      return res.status(400).json({ error: `Unsupported payment status "${requestedPayment}".` });
+    }
+
+    const { data: existing, error: fetchErr } = await adminClient
+      .from('quote_requests')
+      .select('*')
+      .eq('id', orderId)
+      .single();
+
+    if (fetchErr || !existing) {
+      return res.status(404).json({ error: 'Order not found.' });
+    }
+
+    const { cleanInstructions, meta } = parseOrderInstructionsMeta(existing.special_instructions);
+    const nowIso = new Date().toISOString();
+
+    const nextStatus = requestedStatus || meta.orderStatus || existing.status || 'pending_review';
+    let nextPaymentStatus = requestedPayment ?? meta.paymentStatus ?? (nextStatus === 'paid' ? 'paid' : 'unpaid');
+    if (requestedStatus === 'paid' && !requestedPayment) {
+      nextPaymentStatus = 'paid';
+    }
+
+    const nextMeta: OrderStoredMeta = {
+      ...meta,
+      orderStatus: nextStatus,
+      paymentStatus: nextPaymentStatus,
+      confirmedAt:
+        nextStatus === 'confirmed' || nextStatus === 'approved'
+          ? meta.confirmedAt || nowIso
+          : meta.confirmedAt,
+      paidAt:
+        nextPaymentStatus === 'paid' || nextStatus === 'paid'
+          ? meta.paidAt || nowIso
+          : nextPaymentStatus === 'unpaid'
+          ? undefined
+          : meta.paidAt,
+      dispatchedAt: nextStatus === 'dispatched' ? meta.dispatchedAt || nowIso : meta.dispatchedAt,
+      deliveredAt: nextStatus === 'delivered' ? meta.deliveredAt || nowIso : meta.deliveredAt,
+      adminNote: adminNote !== undefined ? adminNote : meta.adminNote,
+    };
+
+    const nextEncodedInstructions = encodeOrderInstructionsMeta(cleanInstructions, nextMeta);
+
+    const buildUpdatePayload = (dbStatusValue: string) => {
+      const payload: Record<string, any> = {
+        status: dbStatusValue,
+        special_instructions: nextEncodedInstructions,
+        updated_at: nowIso,
+      };
+      if (assignedEngineer !== undefined) {
+        payload.assigned_engineer = assignedEngineer || 'Central Sales & Dispatch Desk';
+      }
+      return payload;
+    };
+
+    let { data: updatedRow, error: updateErr } = await adminClient
+      .from('quote_requests')
+      .update(buildUpdatePayload(nextStatus))
+      .eq('id', orderId)
+      .select('*')
+      .single();
+
+    // Compatibility fallback if the live PostgreSQL quote_status enum has not yet added newer values
+    if (updateErr && (updateErr.code === '22P02' || /invalid input value for enum/i.test(updateErr.message || ''))) {
+      const legacyStatus = mapStatusToLegacyQuoteEnum(nextStatus);
+      const retryRes = await adminClient
+        .from('quote_requests')
+        .update(buildUpdatePayload(legacyStatus))
+        .eq('id', orderId)
+        .select('*')
+        .single();
+      updatedRow = retryRes.data;
+      updateErr = retryRes.error;
+    }
+
+    if (updateErr || !updatedRow) {
+      throw updateErr || new Error('Failed to update order status');
+    }
+
+    const hydrated = await hydrateOrdersWithItems(adminClient, [updatedRow]);
+    return res.json({ success: true, order: hydrated[0] });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'Failed to update order status' });
   }
 });
 

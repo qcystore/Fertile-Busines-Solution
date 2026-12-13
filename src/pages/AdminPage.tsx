@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { useQuote } from '../context/QuoteContext';
-import { Product, ProductCategoryAssignment, WholesaleApplication } from '../types';
+import { Product, ProductCategoryAssignment, QuoteRequest, QuoteStatus, PaymentStatus, WholesaleApplication } from '../types';
+import { ORDER_STATUS_LIST, PAYMENT_STATUS_LIST, getOrderStatusMeta, getPaymentStatusMeta } from '../lib/orderStatus';
 import { supabase, verifyAdminAccess, getPaginatedProducts, getOverallProductCount, clearClientSearchCache } from '../lib/supabase';
 import { dedupeAdditionalCategories, formatCategoryAssignment } from '../lib/categoryTags';
 import { processProductCsv } from '../lib/csvParser';
@@ -31,7 +32,11 @@ import {
   Loader2,
   Tags,
   CornerDownRight,
-  X
+  X,
+  Truck,
+  CreditCard,
+  PackageCheck,
+  Clock
 } from 'lucide-react';
 
 interface AdminSubcategoryItem {
@@ -62,6 +67,7 @@ const getEffectiveSubcategory = (category: string, subcategory?: string): string
 export const AdminPage: React.FC = () => {
   const { 
     submittedQuotes, 
+    refreshMyOrders,
     wholesaleApplications, 
     showToast,
     navigateTo,
@@ -915,14 +921,132 @@ export const AdminPage: React.FC = () => {
     );
   }, [liveCategories]);
 
-  // Quote Management State
+  // Live Supabase Orders & Quotes Management State
+  const [adminOrders, setAdminOrders] = useState<QuoteRequest[]>([]);
+  const [isAdminOrdersLoading, setIsAdminOrdersLoading] = useState(false);
   const [quoteStatusFilter, setQuoteStatusFilter] = useState<string>('all');
+  const [adminOrderSearch, setAdminOrderSearch] = useState('');
+  const [updatingOrderId, setUpdatingOrderId] = useState<string | null>(null);
+  const [orderNoteDrafts, setOrderNoteDrafts] = useState<Record<string, string>>({});
 
-  // Filtered Quotes
+  const fetchAdminOrders = async () => {
+    setIsAdminOrdersLoading(true);
+    try {
+      const headers = await getAdminAuthHeaders();
+      const res = await fetch('/api/admin/orders', { headers });
+      const data = await parseApiResponse(res);
+      if (res.ok && Array.isArray(data.orders)) {
+        setAdminOrders(data.orders);
+        setOrderNoteDrafts((prev) => {
+          const next = { ...prev };
+          for (const ord of data.orders as QuoteRequest[]) {
+            if (next[ord.id] === undefined) {
+              next[ord.id] = ord.adminNote || '';
+            }
+          }
+          return next;
+        });
+      } else if (data.error) {
+        showToast(data.error, 'warning');
+      }
+    } catch (err: any) {
+      console.error('Failed to fetch admin orders:', err);
+    } finally {
+      setIsAdminOrdersLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (isAuthorizedAdmin) {
+      fetchAdminOrders();
+    }
+  }, [isAuthorizedAdmin]);
+
+  useEffect(() => {
+    if (isAuthorizedAdmin && (activeTab === 'quotes' || activeTab === 'financials')) {
+      fetchAdminOrders();
+    }
+  }, [isAuthorizedAdmin, activeTab]);
+
+  const handleUpdateOrderStatus = async (
+    orderId: string,
+    updates: { status?: QuoteStatus; paymentStatus?: PaymentStatus; adminNote?: string; assignedEngineer?: string }
+  ) => {
+    setUpdatingOrderId(orderId);
+    try {
+      const headers = await getAdminAuthHeaders();
+      const res = await fetch(`/api/admin/orders/${encodeURIComponent(orderId)}/status`, {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify(updates),
+      });
+      const data = await parseApiResponse(res);
+      if (res.ok && data.success && data.order) {
+        const updatedOrder = data.order as QuoteRequest;
+        setAdminOrders((prev) => prev.map((o) => (o.id === orderId ? updatedOrder : o)));
+        setOrderNoteDrafts((prev) => ({ ...prev, [orderId]: updatedOrder.adminNote || '' }));
+        if (submittedQuotes.some((q) => q.id === orderId)) {
+          refreshMyOrders().catch(() => {});
+        }
+        const statusLabel = getOrderStatusMeta(updatedOrder.status).label;
+        const payLabel = getPaymentStatusMeta(updatedOrder.paymentStatus).label;
+        showToast(
+          `Order ${updatedOrder.referenceNumber} updated — ${statusLabel} (${payLabel})`,
+          'success'
+        );
+      } else {
+        showToast(data.error || 'Failed to update order status', 'warning');
+      }
+    } catch (err: any) {
+      showToast(`Order update failed: ${err?.message || 'Network error'}`, 'warning');
+    } finally {
+      setUpdatingOrderId(null);
+    }
+  };
+
+  // Filtered Orders & Quotes
   const filteredQuotes = useMemo(() => {
-    if (quoteStatusFilter === 'all') return submittedQuotes;
-    return submittedQuotes.filter(q => q.status === quoteStatusFilter);
-  }, [submittedQuotes, quoteStatusFilter]);
+    const query = adminOrderSearch.trim().toLowerCase();
+    return adminOrders.filter((q) => {
+      if (quoteStatusFilter !== 'all' && q.status !== quoteStatusFilter) {
+        return false;
+      }
+      if (!query) return true;
+      return (
+        q.referenceNumber.toLowerCase().includes(query) ||
+        q.contactName.toLowerCase().includes(query) ||
+        q.companyName.toLowerCase().includes(query) ||
+        q.phone.toLowerCase().includes(query) ||
+        q.email.toLowerCase().includes(query)
+      );
+    });
+  }, [adminOrders, quoteStatusFilter, adminOrderSearch]);
+
+  const pendingOrdersCount = useMemo(
+    () => adminOrders.filter((o) => o.status === 'pending_review').length,
+    [adminOrders]
+  );
+
+  const financialSummary = useMemo(() => {
+    const activeOrders = adminOrders.filter((o) => o.status !== 'cancelled');
+    const totalValue = activeOrders.reduce((acc, q) => acc + (q.estimatedTotal || 0), 0);
+    const paidOrders = activeOrders.filter(
+      (o) => o.paymentStatus === 'paid' || o.status === 'paid' || o.status === 'delivered'
+    );
+    const paidValue = paidOrders.reduce((acc, q) => acc + (q.estimatedTotal || 0), 0);
+    const confirmedCount = activeOrders.filter((o) =>
+      ['confirmed', 'approved', 'paid', 'processing', 'dispatched', 'delivered'].includes(o.status)
+    ).length;
+    const avgValue = activeOrders.length > 0 ? totalValue / activeOrders.length : 0;
+    return {
+      activeCount: activeOrders.length,
+      confirmedCount,
+      paidCount: paidOrders.length,
+      totalValue,
+      paidValue,
+      avgValue,
+    };
+  }, [adminOrders]);
 
   // Update Full Product Details (Supabase + Local State)
   const handleUpdateProduct = async (updated: Product) => {
@@ -1374,12 +1498,12 @@ export const AdminPage: React.FC = () => {
 
           <div className="bg-white p-4 rounded-xl border border-slate-200/80 shadow-2xs">
             <div className="flex items-center justify-between text-slate-500 mb-1">
-              <span className="text-xs font-medium">RFQ Quotes</span>
+              <span className="text-xs font-medium">Customer Orders & RFQs</span>
               <FileText className="w-4 h-4 text-blue-500" />
             </div>
-            <div className="text-2xl font-black text-slate-900">{submittedQuotes.length}</div>
-            <div className="text-[11px] text-slate-500 mt-0.5">
-              {submittedQuotes.filter(q => q.status === 'pending_review').length} pending review
+            <div className="text-2xl font-black text-slate-900 tabular-nums">{adminOrders.length}</div>
+            <div className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
+              {pendingOrdersCount} pending confirmation
             </div>
           </div>
 
@@ -1461,7 +1585,12 @@ export const AdminPage: React.FC = () => {
             }`}
           >
             <FileText className="w-4 h-4" />
-            <span>RFQ Quote Pipeline ({submittedQuotes.length})</span>
+            <span>Orders & RFQs ({adminOrders.length})</span>
+            {pendingOrdersCount > 0 && (
+              <span className="px-1.5 py-0.5 rounded bg-amber-500 text-slate-950 text-[10px] font-extrabold tabular-nums">
+                {pendingOrdersCount}
+              </span>
+            )}
           </button>
 
           <button
@@ -3271,120 +3400,290 @@ export const AdminPage: React.FC = () => {
           </div>
         )}
 
-        {/* TAB 2: RFQ QUOTE PIPELINE */}
+        {/* TAB 2: ORDERS & RFQ PIPELINE */}
         {activeTab === 'quotes' && (
           <div className="space-y-4">
-            
-            {/* Filter Buttons */}
-            <div className="flex items-center gap-2 overflow-x-auto pb-1 text-xs">
-              <span className="text-slate-500 font-medium mr-1">Filter Status:</span>
-              {['all', 'pending_review', 'engineer_assigned', 'quote_ready', 'approved'].map(status => (
+            {/* Search & Sync Bar */}
+            <div className="bg-white p-3.5 rounded-xl border border-slate-200 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="relative flex-1 max-w-md">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={adminOrderSearch}
+                  onChange={(e) => setAdminOrderSearch(e.target.value)}
+                  placeholder="Search by order ref, customer name, company, phone, or email..."
+                  className="w-full pl-9 pr-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-500/40"
+                />
+              </div>
+
+              <div className="flex items-center gap-2">
+                <span className="text-xs text-slate-500 tabular-nums">
+                  Showing <strong className="text-slate-900">{filteredQuotes.length}</strong> of {adminOrders.length} orders
+                </span>
                 <button
-                  key={status}
-                  onClick={() => setQuoteStatusFilter(status)}
-                  className={`px-3 py-1.5 rounded-lg font-semibold transition-colors capitalize ${
-                    quoteStatusFilter === status
-                      ? 'bg-slate-900 text-white shadow-xs'
-                      : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-100'
-                  }`}
+                  onClick={fetchAdminOrders}
+                  disabled={isAdminOrdersLoading}
+                  className="px-3 py-2 text-xs font-semibold text-slate-700 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-lg transition-colors flex items-center gap-1.5 disabled:opacity-50"
                 >
-                  {status.replace('_', ' ')}
+                  <RefreshCw className={`w-3.5 h-3.5 ${isAdminOrdersLoading ? 'animate-spin' : ''}`} />
+                  <span>Sync Orders</span>
                 </button>
-              ))}
+              </div>
             </div>
 
-            {/* Quotes List */}
+            {/* Filter Buttons */}
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-1 text-xs">
+              <span className="text-slate-500 font-medium mr-1 shrink-0">Status:</span>
+              <button
+                onClick={() => setQuoteStatusFilter('all')}
+                className={`px-3 py-1.5 rounded-lg font-semibold transition-colors whitespace-nowrap shrink-0 tabular-nums ${
+                  quoteStatusFilter === 'all'
+                    ? 'bg-slate-900 text-white shadow-xs'
+                    : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-100'
+                }`}
+              >
+                All ({adminOrders.length})
+              </button>
+              {ORDER_STATUS_LIST.map((st) => {
+                const count = adminOrders.filter((o) => o.status === st.value).length;
+                return (
+                  <button
+                    key={st.value}
+                    onClick={() => setQuoteStatusFilter(st.value)}
+                    className={`px-3 py-1.5 rounded-lg font-semibold transition-colors whitespace-nowrap shrink-0 tabular-nums ${
+                      quoteStatusFilter === st.value
+                        ? 'bg-slate-900 text-white shadow-xs'
+                        : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    {st.shortLabel} ({count})
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Orders List */}
             <div className="space-y-3">
-              {filteredQuotes.length === 0 ? (
+              {isAdminOrdersLoading && adminOrders.length === 0 ? (
+                <div className="bg-white p-10 text-center rounded-xl border border-slate-200 text-slate-500 text-xs flex items-center justify-center gap-2">
+                  <Loader2 className="w-4 h-4 animate-spin text-amber-600" />
+                  <span>Loading customer orders from Supabase...</span>
+                </div>
+              ) : filteredQuotes.length === 0 ? (
                 <div className="bg-white p-8 text-center rounded-xl border border-slate-200 text-slate-500 text-xs">
-                  No RFQ quote requests found matching the selected filter.
+                  No customer orders or RFQ requests found matching the selected filter.
                 </div>
               ) : (
-                filteredQuotes.map(quote => (
-                  <div key={quote.id} className="bg-white rounded-xl border border-slate-200/90 p-4 sm:p-5 shadow-2xs space-y-3">
-                    <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 border-b border-slate-100 pb-3">
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <span className="font-mono font-bold text-slate-900 text-sm">{quote.referenceNumber}</span>
-                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
-                            quote.status === 'quote_ready' ? 'bg-emerald-100 text-emerald-800' :
-                            quote.status === 'pending_review' ? 'bg-amber-100 text-amber-800' :
-                            'bg-blue-100 text-blue-800'
-                          }`}>
-                            {quote.status.replace('_', ' ')}
-                          </span>
-                        </div>
-                        <div className="text-xs text-slate-500 mt-0.5">
-                          Submitted on {new Date(quote.createdAt).toLocaleDateString()} by <strong className="text-slate-700">{quote.contactName}</strong> ({quote.companyName})
-                        </div>
-                      </div>
+                filteredQuotes.map((quote) => {
+                  const statusMeta = getOrderStatusMeta(quote.status);
+                  const paymentMeta = getPaymentStatusMeta(quote.paymentStatus);
+                  const isBusy = updatingOrderId === quote.id;
+                  const noteDraft = orderNoteDrafts[quote.id] ?? quote.adminNote ?? '';
+                  const noteChanged = noteDraft !== (quote.adminNote || '');
 
-                      <div className="text-right">
-                        <div className="text-xs text-slate-500">Estimated Total</div>
-                        <div className="text-base font-black text-slate-900">
-                          GH₵ {quote.estimatedTotal?.toLocaleString('en-US', { minimumFractionDigits: 2 }) || '0.00'}
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Jobsite Details */}
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs text-slate-600 bg-slate-50 p-3 rounded-lg">
-                      <div>
-                        <span className="font-semibold text-slate-700">Jobsite:</span> {quote.jobsiteAddress}, {quote.city}
-                      </div>
-                      <div>
-                        <span className="font-semibold text-slate-700">Phone:</span> {quote.phone}
-                      </div>
-                      <div>
-                        <span className="font-semibold text-slate-700">Terms:</span> {quote.paymentTermsRequested}
-                      </div>
-                    </div>
-
-                    {/* Quoted Line Items */}
-                    <div>
-                      <div className="text-xs font-bold text-slate-700 mb-1.5">Line Items ({quote.items.length})</div>
-                      <div className="divide-y divide-slate-100 border border-slate-100 rounded-lg overflow-hidden">
-                        {quote.items.map((item, idx) => (
-                          <div key={idx} className="p-2.5 flex items-center justify-between text-xs hover:bg-slate-50">
-                            <div>
-                              <span className="font-semibold text-slate-900">{item.product.name}</span>
-                              <span className="font-mono text-slate-500 text-[11px] ml-2">({item.product.sku})</span>
-                              {item.targetPriceNote && (
-                                <div className="text-[11px] text-amber-800 mt-0.5">Note: "{item.targetPriceNote}"</div>
+                  return (
+                    <div key={quote.id} className="bg-white rounded-xl border border-slate-200/90 p-4 sm:p-5 shadow-2xs space-y-3.5">
+                      <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2 border-b border-slate-100 pb-3">
+                        <div className="space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-mono font-bold text-slate-900 text-sm">{quote.referenceNumber}</span>
+                            <span className={`px-2 py-0.5 rounded-md text-[11px] font-bold inline-flex items-center gap-1 ${statusMeta.badgeClass}`}>
+                              {quote.status === 'delivered' ? (
+                                <PackageCheck className="w-3 h-3" />
+                              ) : quote.status === 'dispatched' ? (
+                                <Truck className="w-3 h-3" />
+                              ) : quote.status === 'paid' ? (
+                                <CreditCard className="w-3 h-3" />
+                              ) : quote.status === 'cancelled' ? (
+                                <XCircle className="w-3 h-3" />
+                              ) : quote.status === 'pending_review' ? (
+                                <Clock className="w-3 h-3" />
+                              ) : (
+                                <CheckCircle2 className="w-3 h-3" />
                               )}
-                            </div>
-                            <div className="text-right shrink-0">
-                              <span className="font-bold text-slate-800">{item.quantity} units</span> @ GH₵ {item.unitPrice.toFixed(2)}
-                            </div>
+                              <span>{statusMeta.label}</span>
+                            </span>
+                            <span className={`px-2 py-0.5 rounded-md text-[11px] font-semibold inline-flex items-center gap-1 ${paymentMeta.className}`}>
+                              <CreditCard className="w-3 h-3" />
+                              <span>Payment: {paymentMeta.label}</span>
+                            </span>
                           </div>
-                        ))}
+                          <div className="text-xs text-slate-500">
+                            Placed on {new Date(quote.createdAt).toLocaleString()} by{' '}
+                            <strong className="text-slate-800">{quote.contactName}</strong>
+                            {quote.companyName ? ` (${quote.companyName})` : ''}
+                            {quote.email && !quote.email.endsWith('no-email@fertilebusiness.com') ? ` • ${quote.email}` : ''}
+                          </div>
+                        </div>
+
+                        <div className="text-left sm:text-right shrink-0">
+                          <div className="text-xs text-slate-500">Order Total</div>
+                          <div className="text-lg font-black text-slate-900 tabular-nums">
+                            GH₵ {(quote.estimatedTotal || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Jobsite & Customer Details */}
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs text-slate-600 bg-slate-50 p-3 rounded-lg">
+                        <div>
+                          <span className="font-semibold text-slate-700">Delivery / Depot:</span> {quote.jobsiteAddress}, {quote.city}
+                        </div>
+                        <div>
+                          <span className="font-semibold text-slate-700">Phone:</span> {quote.phone}
+                        </div>
+                        <div>
+                          <span className="font-semibold text-slate-700">Payment Method:</span> {quote.paymentTermsRequested}
+                        </div>
+                        {quote.specialInstructions && (
+                          <div className="sm:col-span-3 text-slate-700 pt-1 border-t border-slate-200/70">
+                            <span className="font-semibold text-slate-800">Customer Note:</span> {quote.specialInstructions}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Line Items */}
+                      <div>
+                        <div className="text-xs font-bold text-slate-700 mb-1.5">Items ({quote.items.length})</div>
+                        <div className="divide-y divide-slate-100 border border-slate-100 rounded-lg overflow-hidden">
+                          {quote.items.map((item, idx) => (
+                            <div key={idx} className="p-2.5 flex items-center justify-between text-xs hover:bg-slate-50">
+                              <div>
+                                <span className="font-semibold text-slate-900">{item.product.name}</span>
+                                <span className="font-mono text-slate-500 text-[11px] ml-2">({item.product.sku})</span>
+                                {item.targetPriceNote && (
+                                  <div className="text-[11px] text-amber-800 mt-0.5">Note: "{item.targetPriceNote}"</div>
+                                )}
+                              </div>
+                              <div className="text-right shrink-0 tabular-nums">
+                                <span className="font-bold text-slate-800">{item.quantity} units</span> @ GH₵ {item.unitPrice.toFixed(2)}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+
+                      {/* Admin Status, Payment & Quick Confirmation Controls */}
+                      <div className="pt-2 border-t border-slate-100 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2.5">
+                          {/* Quick Action Buttons */}
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {quote.status === 'pending_review' || quote.status === 'engineer_assigned' || quote.status === 'quote_ready' ? (
+                              <button
+                                disabled={isBusy}
+                                onClick={() => handleUpdateOrderStatus(quote.id, { status: 'confirmed' })}
+                                className="px-3 py-1.5 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors flex items-center gap-1.5 shadow-2xs disabled:opacity-50"
+                              >
+                                {isBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
+                                <span>Confirm Order</span>
+                              </button>
+                            ) : null}
+
+                            {quote.paymentStatus !== 'paid' && quote.status !== 'cancelled' && (
+                              <button
+                                disabled={isBusy}
+                                onClick={() =>
+                                  handleUpdateOrderStatus(quote.id, {
+                                    status: quote.status === 'delivered' || quote.status === 'dispatched' ? quote.status : 'paid',
+                                    paymentStatus: 'paid',
+                                  })
+                                }
+                                className="px-3 py-1.5 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors flex items-center gap-1.5 shadow-2xs disabled:opacity-50"
+                              >
+                                <CreditCard className="w-3.5 h-3.5" />
+                                <span>Mark Paid</span>
+                              </button>
+                            )}
+
+                            {quote.status !== 'dispatched' && quote.status !== 'delivered' && quote.status !== 'cancelled' && (
+                              <button
+                                disabled={isBusy}
+                                onClick={() => handleUpdateOrderStatus(quote.id, { status: 'dispatched' })}
+                                className="px-3 py-1.5 text-xs font-bold text-slate-950 bg-amber-500 hover:bg-amber-400 rounded-lg transition-colors flex items-center gap-1.5 shadow-2xs disabled:opacity-50"
+                              >
+                                <Truck className="w-3.5 h-3.5" />
+                                <span>Mark Dispatched</span>
+                              </button>
+                            )}
+
+                            {quote.status !== 'delivered' && quote.status !== 'cancelled' && (
+                              <button
+                                disabled={isBusy}
+                                onClick={() => handleUpdateOrderStatus(quote.id, { status: 'delivered' })}
+                                className="px-3 py-1.5 text-xs font-bold text-emerald-900 bg-emerald-100 hover:bg-emerald-200 border border-emerald-300 rounded-lg transition-colors flex items-center gap-1.5 disabled:opacity-50"
+                              >
+                                <PackageCheck className="w-3.5 h-3.5" />
+                                <span>Mark Delivered</span>
+                              </button>
+                            )}
+                          </div>
+
+                          {/* Full Status & Payment Selectors */}
+                          <div className="flex flex-wrap items-center gap-2">
+                            <label className="flex items-center gap-1.5 text-xs text-slate-600">
+                              <span className="font-semibold">Status:</span>
+                              <select
+                                disabled={isBusy}
+                                value={quote.status}
+                                onChange={(e) =>
+                                  handleUpdateOrderStatus(quote.id, { status: e.target.value as QuoteStatus })
+                                }
+                                className="px-2.5 py-1.5 text-xs font-semibold text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-500/40"
+                              >
+                                {ORDER_STATUS_LIST.map((st) => (
+                                  <option key={st.value} value={st.value}>
+                                    {st.label}
+                                  </option>
+                                ))}
+                              </select>
+                            </label>
+
+                            <label className="flex items-center gap-1.5 text-xs text-slate-600">
+                              <span className="font-semibold">Payment:</span>
+                              <select
+                                disabled={isBusy}
+                                value={quote.paymentStatus || 'unpaid'}
+                                onChange={(e) =>
+                                  handleUpdateOrderStatus(quote.id, { paymentStatus: e.target.value as PaymentStatus })
+                                }
+                                className="px-2.5 py-1.5 text-xs font-semibold text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-500/40"
+                              >
+                                {PAYMENT_STATUS_LIST.map((pm) => (
+                                  <option key={pm.value} value={pm.value}>
+                                    {pm.label}
+                                  </option>
+                                ))}
+                              </select>
+                            </label>
+                          </div>
+                        </div>
+
+                        {/* Customer-visible Admin Update Note */}
+                        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                          <input
+                            type="text"
+                            value={noteDraft}
+                            onChange={(e) =>
+                              setOrderNoteDrafts((prev) => ({ ...prev, [quote.id]: e.target.value }))
+                            }
+                            placeholder="Add dispatch, payment, or delivery update visible to customer..."
+                            className="flex-1 px-3 py-1.5 text-xs border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-500/40"
+                          />
+                          <button
+                            type="button"
+                            disabled={isBusy || !noteChanged}
+                            onClick={() => handleUpdateOrderStatus(quote.id, { adminNote: noteDraft })}
+                            className="px-3 py-1.5 text-xs font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-lg transition-colors disabled:opacity-40 whitespace-nowrap"
+                          >
+                            Save Customer Note
+                          </button>
+                        </div>
                       </div>
                     </div>
-
-                    {/* Lead Engineer & Actions */}
-                    <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pt-1">
-                      <div className="text-xs text-slate-500 flex items-center gap-1.5">
-                        <span className="font-medium text-slate-700">Assigned Engineer:</span>
-                        <span className="text-slate-900 font-semibold">{quote.assignedEngineer || 'Unassigned'}</span>
-                      </div>
-
-                      <div className="flex items-center gap-2">
-                        <button
-                          onClick={() => {
-                            showToast(`Formal quote issued for ${quote.referenceNumber}`, 'success');
-                          }}
-                          className="px-3 py-1.5 text-xs font-bold text-slate-950 bg-amber-500 hover:bg-amber-400 rounded-lg transition-colors shadow-2xs"
-                        >
-                          Issue Formal Quote
-                        </button>
-                      </div>
-                    </div>
-
-                  </div>
-                ))
+                  );
+                })
               )}
             </div>
-
           </div>
         )}
 
@@ -3457,42 +3756,64 @@ export const AdminPage: React.FC = () => {
                     <DollarSign className="w-5 h-5" />
                   </div>
                   <div>
-                    <h2 className="text-base font-bold text-slate-900">Financials & Confirmed Orders Ledger</h2>
-                    <p className="text-xs text-slate-500">Real-time revenue tracking, confirmed commercial orders, and payment terms ledger.</p>
+                    <h2 className="text-base font-bold text-slate-900">Financials & Orders Ledger</h2>
+                    <p className="text-xs text-slate-500">Live Supabase revenue tracking, paid orders, confirmed procurement, and payment status ledger.</p>
                   </div>
                 </div>
 
                 <div className="flex items-center gap-2">
-                  <span className="px-3 py-1 bg-emerald-50 text-emerald-800 border border-emerald-200 rounded-lg text-xs font-bold">
-                    Currency: GH₵ (Ghana Cedi)
+                  <button
+                    onClick={fetchAdminOrders}
+                    disabled={isAdminOrdersLoading}
+                    className="px-3 py-1.5 text-xs font-semibold text-slate-700 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-lg transition-colors flex items-center gap-1.5 disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${isAdminOrdersLoading ? 'animate-spin' : ''}`} />
+                    <span>Refresh</span>
+                  </button>
+                  <span className="px-3 py-1.5 bg-emerald-50 text-emerald-800 border border-emerald-200 rounded-lg text-xs font-bold">
+                    Currency: GH₵
                   </span>
                 </div>
               </div>
 
               {/* Financial KPI Cards */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2">
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 pt-2">
                 <div className="bg-slate-50 p-4 rounded-xl border border-slate-200/80 space-y-1">
-                  <div className="text-xs text-slate-500 font-medium">Total Confirmed Revenue</div>
-                  <div className="text-xl sm:text-2xl font-black text-slate-900">
-                    GH₵ {submittedQuotes.reduce((acc, q) => acc + (q.estimatedTotal || 0), 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                  <div className="text-xs text-slate-500 font-medium">Total Active Order Volume</div>
+                  <div className="text-xl font-black text-slate-900 tabular-nums">
+                    GH₵ {financialSummary.totalValue.toLocaleString('en-US', { minimumFractionDigits: 2 })}
                   </div>
-                  <div className="text-[11px] text-emerald-700 font-semibold">Across {submittedQuotes.length} total RFQ submissions</div>
+                  <div className="text-[11px] text-slate-600 font-semibold tabular-nums">
+                    Across {financialSummary.activeCount} non-cancelled orders
+                  </div>
                 </div>
 
                 <div className="bg-slate-50 p-4 rounded-xl border border-slate-200/80 space-y-1">
-                  <div className="text-xs text-slate-500 font-medium">Confirmed Orders</div>
-                  <div className="text-xl sm:text-2xl font-black text-slate-900">
-                    {submittedQuotes.length}
+                  <div className="text-xs text-slate-500 font-medium">Collected / Paid Revenue</div>
+                  <div className="text-xl font-black text-emerald-700 tabular-nums">
+                    GH₵ {financialSummary.paidValue.toLocaleString('en-US', { minimumFractionDigits: 2 })}
                   </div>
-                  <div className="text-[11px] text-blue-700 font-semibold">Active procurement orders</div>
+                  <div className="text-[11px] text-emerald-700 font-semibold tabular-nums">
+                    {financialSummary.paidCount} paid orders
+                  </div>
+                </div>
+
+                <div className="bg-slate-50 p-4 rounded-xl border border-slate-200/80 space-y-1">
+                  <div className="text-xs text-slate-500 font-medium">Confirmed & Fulfilling</div>
+                  <div className="text-xl font-black text-slate-900 tabular-nums">
+                    {financialSummary.confirmedCount}
+                  </div>
+                  <div className="text-[11px] text-blue-700 font-semibold tabular-nums">
+                    {pendingOrdersCount} awaiting confirmation
+                  </div>
                 </div>
 
                 <div className="bg-slate-50 p-4 rounded-xl border border-slate-200/80 space-y-1">
                   <div className="text-xs text-slate-500 font-medium">Average Order Value</div>
-                  <div className="text-xl sm:text-2xl font-black text-slate-900">
-                    GH₵ {submittedQuotes.length > 0 ? (submittedQuotes.reduce((acc, q) => acc + (q.estimatedTotal || 0), 0) / submittedQuotes.length).toLocaleString('en-US', { minimumFractionDigits: 2 }) : '0.00'}
+                  <div className="text-xl font-black text-slate-900 tabular-nums">
+                    GH₵ {financialSummary.avgValue.toLocaleString('en-US', { minimumFractionDigits: 2 })}
                   </div>
-                  <div className="text-[11px] text-slate-500 font-semibold">Per institutional transaction</div>
+                  <div className="text-[11px] text-slate-500 font-semibold">Per active order</div>
                 </div>
               </div>
             </div>
@@ -3500,77 +3821,82 @@ export const AdminPage: React.FC = () => {
             {/* Confirmed Orders Ledger Table */}
             <div className="bg-white rounded-xl border border-slate-200 shadow-2xs overflow-hidden">
               <div className="p-4 border-b border-slate-200 bg-slate-50/70 flex items-center justify-between">
-                <div className="font-bold text-xs text-slate-900 uppercase tracking-wider">
-                  Confirmed Orders & Commercial Ledger ({submittedQuotes.length})
+                <div className="font-bold text-xs text-slate-900 uppercase tracking-wider tabular-nums">
+                  Orders & Commercial Ledger ({adminOrders.length})
                 </div>
                 <div className="text-xs text-slate-500">
-                  Showing detailed breakdown of financial line items & payment terms
+                  Manage statuses in the Orders & RFQs tab or inline below
                 </div>
               </div>
 
               <div className="divide-y divide-slate-100">
-                {submittedQuotes.length === 0 ? (
+                {adminOrders.length === 0 ? (
                   <div className="p-12 text-center text-slate-500 text-xs">
-                    No confirmed orders or RFQs recorded yet.
+                    No customer orders or RFQs recorded in Supabase yet.
                   </div>
                 ) : (
-                  submittedQuotes.map((quote) => (
-                    <div key={quote.id} className="p-4 sm:p-5 space-y-3 hover:bg-slate-50/50 transition-colors">
-                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
-                        <div>
-                          <div className="flex items-center gap-2">
-                            <span className="font-mono font-bold text-slate-900 text-sm">{quote.referenceNumber}</span>
-                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
-                              quote.status === 'quote_ready' ? 'bg-emerald-100 text-emerald-800' :
-                              quote.status === 'pending_review' ? 'bg-amber-100 text-amber-800' : 'bg-blue-100 text-blue-800'
-                            }`}>
-                              {quote.status.replace('_', ' ')}
-                            </span>
-                          </div>
-                          <div className="text-xs text-slate-500 mt-0.5">
-                            Client Company: <strong className="text-slate-800">{quote.companyName}</strong> ({quote.contactName}) • {new Date(quote.createdAt).toLocaleDateString()}
-                          </div>
-                        </div>
-
-                        <div className="text-right">
-                          <div className="text-xs text-slate-500">Order Amount</div>
-                          <div className="text-lg font-black text-slate-900">
-                            GH₵ {(quote.estimatedTotal || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs text-slate-600 bg-slate-50 p-3 rounded-lg">
-                        <div><span className="font-semibold text-slate-700">Jobsite:</span> {quote.jobsiteAddress}, {quote.city}</div>
-                        <div><span className="font-semibold text-slate-700">Payment Terms:</span> {quote.paymentTermsRequested}</div>
-                        <div><span className="font-semibold text-slate-700">Contact Phone:</span> {quote.phone}</div>
-                      </div>
-
-                      {/* Items */}
-                      <div>
-                        <div className="text-xs font-bold text-slate-700 mb-1">Line Items ({quote.items.length})</div>
-                        <div className="divide-y divide-slate-100 border border-slate-100 rounded-lg overflow-hidden bg-white text-xs">
-                          {quote.items.map((item, idx) => (
-                            <div key={idx} className="p-2.5 flex items-center justify-between">
-                              <div className="flex items-center gap-2">
-                                <span className="font-mono text-slate-400">#{idx + 1}</span>
-                                <div>
-                                  <div className="font-bold text-slate-900">{item.product.name}</div>
-                                  <div className="font-mono text-[10px] text-slate-500">{item.product.sku} • Brand: {item.product.brand || 'N/A'}</div>
-                                </div>
-                              </div>
-                              <div className="text-right">
-                                <span className="font-bold text-slate-800">{item.quantity} units</span> @ GH₵ {(item.unitPrice || item.product.retailPrice || 0).toFixed(2)}
-                                <div className="text-[11px] font-black text-slate-900">
-                                  Total: GH₵ {(item.quantity * (item.unitPrice || item.product.retailPrice || 0)).toLocaleString('en-US', { minimumFractionDigits: 2 })}
-                                </div>
-                              </div>
+                  adminOrders.map((quote) => {
+                    const statusMeta = getOrderStatusMeta(quote.status);
+                    const paymentMeta = getPaymentStatusMeta(quote.paymentStatus);
+                    return (
+                      <div key={quote.id} className="p-4 sm:p-5 space-y-3 hover:bg-slate-50/50 transition-colors">
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
+                          <div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-mono font-bold text-slate-900 text-sm">{quote.referenceNumber}</span>
+                              <span className={`px-2 py-0.5 rounded-md text-[11px] font-bold ${statusMeta.badgeClass}`}>
+                                {statusMeta.label}
+                              </span>
+                              <span className={`px-2 py-0.5 rounded-md text-[11px] font-semibold ${paymentMeta.className}`}>
+                                {paymentMeta.label}
+                              </span>
                             </div>
-                          ))}
+                            <div className="text-xs text-slate-500 mt-0.5">
+                              Customer: <strong className="text-slate-800">{quote.contactName}</strong>
+                              {quote.companyName ? ` (${quote.companyName})` : ''} • {new Date(quote.createdAt).toLocaleDateString()}
+                            </div>
+                          </div>
+
+                          <div className="text-left sm:text-right">
+                            <div className="text-xs text-slate-500">Order Amount</div>
+                            <div className="text-lg font-black text-slate-900 tabular-nums">
+                              GH₵ {(quote.estimatedTotal || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs text-slate-600 bg-slate-50 p-3 rounded-lg">
+                          <div><span className="font-semibold text-slate-700">Address / Depot:</span> {quote.jobsiteAddress}, {quote.city}</div>
+                          <div><span className="font-semibold text-slate-700">Payment Terms:</span> {quote.paymentTermsRequested}</div>
+                          <div><span className="font-semibold text-slate-700">Contact Phone:</span> {quote.phone}</div>
+                        </div>
+
+                        {/* Items */}
+                        <div>
+                          <div className="text-xs font-bold text-slate-700 mb-1">Line Items ({quote.items.length})</div>
+                          <div className="divide-y divide-slate-100 border border-slate-100 rounded-lg overflow-hidden bg-white text-xs">
+                            {quote.items.map((item, idx) => (
+                              <div key={idx} className="p-2.5 flex items-center justify-between">
+                                <div className="flex items-center gap-2">
+                                  <span className="font-mono text-slate-400">#{idx + 1}</span>
+                                  <div>
+                                    <div className="font-bold text-slate-900">{item.product.name}</div>
+                                    <div className="font-mono text-[10px] text-slate-500">{item.product.sku} • Brand: {item.product.brand || 'N/A'}</div>
+                                  </div>
+                                </div>
+                                <div className="text-right tabular-nums">
+                                  <span className="font-bold text-slate-800">{item.quantity} units</span> @ GH₵ {(item.unitPrice || item.product.retailPrice || 0).toFixed(2)}
+                                  <div className="text-[11px] font-black text-slate-900">
+                                    Total: GH₵ {(item.quantity * (item.unitPrice || item.product.retailPrice || 0)).toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                                  </div>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
                         </div>
                       </div>
-                    </div>
-                  ))
+                    );
+                  })
                 )}
               </div>
             </div>

@@ -805,67 +805,111 @@ export async function getProducts(options?: {
   return [];
 }
 
-/**
- * Submit RFQ Quote Request to Supabase with fallback to local storage
- */
-export async function submitQuoteRequestToSupabase(quote: QuoteRequest): Promise<{ success: boolean; id: string; error?: string }> {
-  if (isSupabaseConfigured && supabase) {
-    try {
-      // 1. Insert master quote_request
-      const { data: quoteRecord, error: quoteError } = await supabase
-        .from('quote_requests')
-        .insert({
-          reference_number: quote.referenceNumber,
-          user_mode: quote.userMode,
-          company_name: quote.companyName,
-          contact_name: quote.contactName,
-          email: quote.email,
-          phone: quote.phone,
-          tax_id: quote.taxId,
-          project_ref: quote.projectRef,
-          jobsite_address: quote.jobsiteAddress,
-          city: quote.city,
-          target_delivery_date: quote.targetDeliveryDate || null,
-          payment_terms_requested: quote.paymentTermsRequested,
-          special_instructions: quote.specialInstructions,
-          status: 'pending_review',
-          estimated_total: quote.estimatedTotal,
-        })
-        .select('id')
-        .single();
-
-      if (quoteError) throw quoteError;
-
-      // 2. Insert items
-      if (quote.items && quote.items.length > 0 && quoteRecord?.id) {
-        const itemsToInsert = quote.items.map(item => ({
-          quote_id: quoteRecord.id,
-          product_id: item.product.id,
-          product_sku: item.product.sku,
-          product_name: item.product.name,
-          quantity: item.quantity,
-          unit_price: item.unitPrice,
-          target_price_note: item.targetPriceNote,
-        }));
-
-        const { error: itemsError } = await supabase
-          .from('quote_items')
-          .insert(itemsToInsert);
-
-        if (itemsError) {
-          console.error('Error inserting quote items:', itemsError);
-        }
-      }
-
-      return { success: true, id: quoteRecord.id };
-    } catch (error: any) {
-      console.error('Supabase quote submission error:', error);
-      return { success: false, id: quote.id, error: error.message };
+export async function getSupabaseAccessToken(): Promise<string | null> {
+  if (!isSupabaseConfigured || !supabase) return null;
+  let { data: { session } } = await supabase.auth.getSession();
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (session?.expires_at && session.expires_at - nowSec < 60) {
+    const refreshed = await supabase.auth.refreshSession().catch(() => null);
+    if (refreshed?.data?.session) {
+      session = refreshed.data.session;
     }
   }
+  return session?.access_token || null;
+}
 
-  // Fallback for demo/offline
-  return { success: true, id: quote.id };
+/**
+ * Submit Order / RFQ Quote Request via backend /api/orders (binds user_id securely on server)
+ */
+export async function submitQuoteRequestToSupabase(
+  quote: QuoteRequest
+): Promise<{ success: boolean; id: string; order?: QuoteRequest; error?: string }> {
+  try {
+    const token = await getSupabaseAccessToken();
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (token) {
+      headers['Authorization'] = `Bearer ${token}`;
+    }
+
+    const res = await fetch('/api/orders', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(quote),
+    });
+    const contentType = res.headers.get('content-type') || '';
+    if (contentType.includes('application/json')) {
+      const data = await res.json();
+      if (res.ok && data.success && data.order) {
+        return { success: true, id: data.order.id, order: data.order as QuoteRequest };
+      }
+      if (res.status >= 400 && res.status < 500) {
+        return { success: false, id: quote.id, error: data.error || 'Failed to place order' };
+      }
+    }
+  } catch (err: any) {
+    console.warn('API order submission fallback:', err?.message);
+  }
+
+  // Fallback for offline / local-only preview without backend DB
+  return { success: true, id: quote.id, order: quote };
+}
+
+/**
+ * Fetch the currently signed-in customer's orders with live status updates from Supabase
+ */
+export async function fetchMyOrdersFromApi(): Promise<QuoteRequest[] | null> {
+  try {
+    const token = await getSupabaseAccessToken();
+    if (!token) return null;
+
+    const res = await fetch('/api/orders/my', {
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+    });
+    const contentType = res.headers.get('content-type') || '';
+    if (res.ok && contentType.includes('application/json')) {
+      const data = await res.json();
+      if (Array.isArray(data.orders)) {
+        return data.orders as QuoteRequest[];
+      }
+    }
+  } catch (err) {
+    console.warn('Failed to fetch customer orders:', err);
+  }
+  return null;
+}
+
+/**
+ * Refresh guest orders placed from this browser using server-issued tracking tokens
+ */
+export async function trackGuestOrdersFromApi(orders: QuoteRequest[]): Promise<QuoteRequest[] | null> {
+  const trackable = orders.filter((o) => o.id && o.referenceNumber && o.trackToken);
+  if (trackable.length === 0) return null;
+
+  try {
+    const res = await fetch('/api/orders/track', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        orders: trackable.map((o) => ({
+          id: o.id,
+          referenceNumber: o.referenceNumber,
+          trackToken: o.trackToken,
+        })),
+      }),
+    });
+    const contentType = res.headers.get('content-type') || '';
+    if (res.ok && contentType.includes('application/json')) {
+      const data = await res.json();
+      if (Array.isArray(data.orders)) {
+        return data.orders as QuoteRequest[];
+      }
+    }
+  } catch (err) {
+    console.warn('Failed to refresh guest tracked orders:', err);
+  }
+  return null;
 }
 
 /**

@@ -6,6 +6,8 @@ import {
   supabase,
   submitQuoteRequestToSupabase,
   submitWholesaleApplicationToSupabase,
+  fetchMyOrdersFromApi,
+  trackGuestOrdersFromApi,
   getPaginatedProducts,
   getProductById,
   getCatalogCategoryTree,
@@ -47,9 +49,12 @@ interface QuoteContextType {
   openProductDetail: (product: Product) => void;
   closeProductDetail: () => void;
   
-  // RFQ Submission & History
+  // RFQ / Order Submission & History
   submittedQuotes: QuoteRequest[];
+  isOrdersLoading: boolean;
+  refreshMyOrders: () => Promise<void>;
   submitQuoteRequest: (quoteData: Omit<QuoteRequest, 'id' | 'referenceNumber' | 'createdAt' | 'status' | 'estimatedTotal'>) => QuoteRequest;
+  submitOrder: (quoteData: Omit<QuoteRequest, 'id' | 'referenceNumber' | 'createdAt' | 'status' | 'estimatedTotal'>) => Promise<QuoteRequest>;
   
   // Wholesale Application
   wholesaleApplications: WholesaleApplication[];
@@ -142,11 +147,13 @@ export const QuoteProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const logout = () => {
     setCurrentUser(null);
+    setSubmittedQuotes([]);
     if (supabase) {
       supabase.auth.signOut().catch(() => {});
     }
     if (typeof window !== 'undefined') {
       localStorage.removeItem('fbs_current_user');
+      localStorage.removeItem('fbs_submitted_quotes');
       localStorage.setItem('fbs_user_mode', 'retail');
     }
     setUserModeState('retail');
@@ -445,7 +452,7 @@ export const QuoteProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
   }, [currentView, navigateTo]);
 
-  // RFQ Submission & History
+  // Orders & RFQ Submission History (synced with Supabase for signed-in users & tracked guest orders)
   const [submittedQuotes, setSubmittedQuotes] = useState<QuoteRequest[]>(() => {
     if (typeof window === 'undefined') return [];
     const saved = localStorage.getItem('fbs_submitted_quotes');
@@ -461,35 +468,108 @@ export const QuoteProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
     return [];
   });
+  const [isOrdersLoading, setIsOrdersLoading] = useState(false);
+  const submittedQuotesRef = React.useRef<QuoteRequest[]>(submittedQuotes);
 
   useEffect(() => {
-    localStorage.setItem('fbs_submitted_quotes', JSON.stringify(submittedQuotes));
+    submittedQuotesRef.current = submittedQuotes;
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('fbs_submitted_quotes', JSON.stringify(submittedQuotes));
+    }
   }, [submittedQuotes]);
 
-  const submitQuoteRequest = (quoteData: Omit<QuoteRequest, 'id' | 'referenceNumber' | 'createdAt' | 'status' | 'estimatedTotal'>): QuoteRequest => {
-    const randomSeq = Math.floor(1000 + Math.random() * 9000);
+  const refreshMyOrders = useCallback(async () => {
+    setIsOrdersLoading(true);
+    try {
+      if (currentUser) {
+        const remoteOrders = await fetchMyOrdersFromApi();
+        if (remoteOrders) {
+          setSubmittedQuotes(remoteOrders);
+          return;
+        }
+      }
+      // For guest sessions on the same browser, refresh tracked orders using server-signed trackTokens
+      const tracked = await trackGuestOrdersFromApi(submittedQuotesRef.current);
+      if (tracked && tracked.length > 0) {
+        const trackedById = new Map(tracked.map((o) => [o.id, o]));
+        setSubmittedQuotes((prev) => prev.map((existing) => trackedById.get(existing.id) || existing));
+      }
+    } catch (err) {
+      console.warn('Failed to refresh orders:', err);
+    } finally {
+      setIsOrdersLoading(false);
+    }
+  }, [currentUser]);
+
+  // Automatically sync user's orders from Supabase on sign-in or when opening My Orders
+  useEffect(() => {
+    if (currentUser) {
+      refreshMyOrders();
+    }
+  }, [currentUser?.id, refreshMyOrders]);
+
+  useEffect(() => {
+    if (currentView === 'my-quotes') {
+      refreshMyOrders();
+    }
+  }, [currentView, refreshMyOrders]);
+
+  const buildOptimisticOrder = (
+    quoteData: Omit<QuoteRequest, 'id' | 'referenceNumber' | 'createdAt' | 'status' | 'estimatedTotal'>
+  ): QuoteRequest => {
+    const randomSeq = Math.floor(100000 + Math.random() * 900000);
     const referenceNumber = `RFQ-FBS-${new Date().getFullYear()}-${randomSeq}`;
-    
-    const newQuote: QuoteRequest = {
+
+    return {
       ...quoteData,
+      userId: currentUser?.id,
       id: 'rfq-' + Date.now(),
       referenceNumber,
       createdAt: new Date().toISOString(),
       status: 'pending_review',
-      assignedEngineer: 'Central Sales & Engineering Dispatch',
+      paymentStatus: 'unpaid',
+      assignedEngineer: 'Central Sales & Dispatch Desk',
       estimatedTotal: quoteData.items.reduce((sum, item) => sum + item.unitPrice * item.quantity, 0),
     };
+  };
 
-    setSubmittedQuotes(prev => [newQuote, ...prev]);
-    // Clear active quote items after submission
+  const submitQuoteRequest = (
+    quoteData: Omit<QuoteRequest, 'id' | 'referenceNumber' | 'createdAt' | 'status' | 'estimatedTotal'>
+  ): QuoteRequest => {
+    const newQuote = buildOptimisticOrder(quoteData);
+
+    setSubmittedQuotes((prev) => [newQuote, ...prev]);
     setQuoteItems([]);
 
-    // Persist to Supabase in background
-    submitQuoteRequestToSupabase(newQuote).catch(err => {
-      console.warn('Background Supabase quote submission failed:', err);
-    });
+    submitQuoteRequestToSupabase(newQuote)
+      .then((result) => {
+        if (result.success && result.order) {
+          setSubmittedQuotes((prev) =>
+            prev.map((q) => (q.id === newQuote.id ? result.order! : q))
+          );
+        }
+      })
+      .catch((err) => {
+        console.warn('Background Supabase order submission failed:', err);
+      });
 
     return newQuote;
+  };
+
+  const submitOrder = async (
+    quoteData: Omit<QuoteRequest, 'id' | 'referenceNumber' | 'createdAt' | 'status' | 'estimatedTotal'>
+  ): Promise<QuoteRequest> => {
+    const draftOrder = buildOptimisticOrder(quoteData);
+    const result = await submitQuoteRequestToSupabase(draftOrder);
+
+    if (!result.success) {
+      throw new Error(result.error || 'Could not submit order. Please check your details and try again.');
+    }
+
+    const savedOrder = result.order || draftOrder;
+    setSubmittedQuotes((prev) => [savedOrder, ...prev.filter((q) => q.id !== savedOrder.id)]);
+    setQuoteItems([]);
+    return savedOrder;
   };
 
   // Wholesale Applications
@@ -567,7 +647,10 @@ export const QuoteProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         openProductDetail,
         closeProductDetail,
         submittedQuotes,
+        isOrdersLoading,
+        refreshMyOrders,
         submitQuoteRequest,
+        submitOrder,
         wholesaleApplications,
         submitWholesaleApp,
         toast,

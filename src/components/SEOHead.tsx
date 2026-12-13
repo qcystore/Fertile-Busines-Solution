@@ -43,8 +43,8 @@ export const SEOHead: React.FC<SEOHeadProps> = ({
     pageTitle = 'Apply for Wholesale Trade Account & Credit Line | Fertile';
     pageDescription = 'Open a 30-day trade credit account with volume pricing tiers, dedicated depot account managers, and priority jobsite delivery.';
   } else if (currentView === 'my-quotes') {
-    pageTitle = 'My Quotation History & RFQ Tracking | Fertile';
-    pageDescription = 'Track your commercial quotation requests, pro-forma invoices, and official pricing offers.';
+    pageTitle = 'My Orders & Quotation History | Fertile';
+    pageDescription = 'Track your orders, payment and dispatch status, commercial quotation requests, and pro-forma invoices.';
   } else if (currentView === 'depot-contact') {
     pageTitle = 'Depot Locations & Showrooms - Timber Market & Mamprobi | Fertile';
     pageDescription = 'Visit Fertile commercial depots in Timber Market and Mamprobi, Accra. Direct contractor sales and trade collections.';

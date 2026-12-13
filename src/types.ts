@@ -53,17 +53,26 @@ export interface QuoteItem {
   unitPrice: number;
 }
 
-export type QuoteStatus = 
-  | 'pending_review' 
-  | 'engineer_assigned' 
-  | 'quote_ready' 
-  | 'approved' 
-  | 'dispatched';
+export type QuoteStatus =
+  | 'pending_review'
+  | 'confirmed'
+  | 'engineer_assigned'
+  | 'quote_ready'
+  | 'paid'
+  | 'processing'
+  | 'approved'
+  | 'dispatched'
+  | 'delivered'
+  | 'cancelled';
+
+export type PaymentStatus = 'unpaid' | 'partial' | 'paid' | 'refunded';
 
 export interface QuoteRequest {
   id: string;
+  userId?: string;
   referenceNumber: string;
   createdAt: string;
+  updatedAt?: string;
   userMode: UserMode;
   companyName: string;
   contactName: string;
@@ -78,9 +87,16 @@ export interface QuoteRequest {
   items: QuoteItem[];
   specialInstructions?: string;
   status: QuoteStatus;
+  paymentStatus?: PaymentStatus;
   assignedEngineer?: string;
   estimatedTotal: number;
   formalQuotationUrl?: string;
+  confirmedAt?: string;
+  paidAt?: string;
+  dispatchedAt?: string;
+  deliveredAt?: string;
+  adminNote?: string;
+  trackToken?: string;
 }
 
 export interface WholesaleApplication {

@@ -1,7 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { useQuote } from '../context/QuoteContext';
+import { QuoteRequest } from '../types';
 import { motion, AnimatePresence } from 'motion/react';
-import { X, ClipboardList, Trash2, Send, Building2, User, Phone, Mail, Loader2 } from 'lucide-react';
+import { X, ClipboardList, Trash2, Send, Loader2, CheckCircle2, ArrowRight } from 'lucide-react';
 import { ProductImage } from './ProductImage';
 
 export const CartDrawer: React.FC = () => {
@@ -15,16 +16,18 @@ export const CartDrawer: React.FC = () => {
     clearQuote,
     estimatedTotal,
     userMode,
-    submitQuoteRequest,
+    submitOrder,
     showToast,
     wholesaleCompany,
     openProductDetail,
+    navigateTo,
     currentUser
   } = useQuote();
 
-  // Simple checkout state within drawer
+  // Checkout & confirmation state within drawer
   const [isCheckout, setIsCheckout] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [placedOrder, setPlacedOrder] = useState<QuoteRequest | null>(null);
 
   // Close on Escape key press
   useEffect(() => {
@@ -38,37 +41,60 @@ export const CartDrawer: React.FC = () => {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isCartOpen, setIsCartOpen]);
 
-  // Clean Form state from currentUser or empty
+  // Reset confirmation screen cleanly when drawer closes or cart gets new items
+  useEffect(() => {
+    if (!isCartOpen) {
+      setPlacedOrder(null);
+      setIsCheckout(false);
+    }
+  }, [isCartOpen]);
+
+  // Clean Form state synced with currentUser
   const [companyName, setCompanyName] = useState(currentUser?.companyName || (userMode === 'wholesale' ? wholesaleCompany.name : ''));
   const [contactName, setContactName] = useState(currentUser?.fullName || '');
   const [email, setEmail] = useState(currentUser?.email || '');
   const [phone, setPhone] = useState(currentUser?.phone || '');
+  const [jobsiteAddress, setJobsiteAddress] = useState('');
+  const [specialInstructions, setSpecialInstructions] = useState('');
 
-  const handleSubmit = (e: React.FormEvent) => {
+  useEffect(() => {
+    if (currentUser) {
+      setContactName((prev) => prev || currentUser.fullName || '');
+      setEmail((prev) => prev || currentUser.email || '');
+      setPhone((prev) => prev || currentUser.phone || '');
+      setCompanyName((prev) => prev || currentUser.companyName || '');
+    }
+  }, [currentUser]);
+
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (quoteItems.length === 0) return;
+    if (quoteItems.length === 0 || isSubmitting) return;
     setIsSubmitting(true);
-    setTimeout(() => {
-      const newQuote = submitQuoteRequest({
+    try {
+      const savedOrder = await submitOrder({
         userMode,
-        companyName: companyName.trim() || 'Commercial Buyer',
-        contactName: contactName.trim() || 'Procurement Lead',
+        companyName: companyName.trim() || (userMode === 'wholesale' ? wholesaleCompany.name : contactName.trim() || 'Retail Buyer'),
+        contactName: contactName.trim() || 'Customer',
         email: email.trim(),
         phone: phone.trim(),
         taxId: currentUser?.tinNumber || '',
         projectRef: '',
-        jobsiteAddress: '',
-        city: 'Accra / Tema',
-        targetDeliveryDate: new Date(Date.now() + 7 * 86400000).toISOString().split('T')[0],
-        paymentTermsRequested: userMode === 'wholesale' ? 'Net 30 Trade Account' : 'Official Proforma Invoice / Bank Wire',
+        jobsiteAddress: jobsiteAddress.trim() || 'Accra / Timber Market Pickup or Delivery',
+        city: 'Accra',
+        targetDeliveryDate: new Date(Date.now() + 3 * 86400000).toISOString().split('T')[0],
+        paymentTermsRequested: userMode === 'wholesale' ? 'Net 30 Trade Account / Bank Transfer' : 'Mobile Money / Bank Transfer / Cash on Delivery',
         items: quoteItems,
-        specialInstructions: '',
+        specialInstructions: specialInstructions.trim(),
       });
-      setIsSubmitting(false);
+      setPlacedOrder(savedOrder);
       setIsCheckout(false);
-      setIsCartOpen(false);
-      showToast(`RFQ ${newQuote.referenceNumber} generated and dispatched!`, 'success');
-    }, 1200);
+      setSpecialInstructions('');
+      showToast(`Order ${savedOrder.referenceNumber} placed! Pending admin confirmation.`, 'success');
+    } catch (err: any) {
+      showToast(err?.message || 'Failed to place order. Please try again.', 'warning');
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (
@@ -92,8 +118,17 @@ export const CartDrawer: React.FC = () => {
             {/* Header */}
             <div className="flex items-center justify-between p-4 border-b border-slate-200">
               <h2 className="text-lg font-bold text-slate-900 flex items-center gap-2">
-                <ClipboardList className="w-5 h-5 text-amber-500" />
-                {isCheckout ? 'Checkout' : 'Your Quote List'}
+                {placedOrder ? (
+                  <>
+                    <CheckCircle2 className="w-5 h-5 text-emerald-600" />
+                    <span>Order Placed</span>
+                  </>
+                ) : (
+                  <>
+                    <ClipboardList className="w-5 h-5 text-amber-500" />
+                    <span>{isCheckout ? 'Order Checkout' : 'Your Order / Quote List'}</span>
+                  </>
+                )}
               </h2>
               <button
                 id="close-quote-drawer-btn"
@@ -107,7 +142,60 @@ export const CartDrawer: React.FC = () => {
 
             {/* Content */}
             <div className="flex-1 overflow-y-auto p-4 bg-slate-50">
-              {!isCheckout ? (
+              {placedOrder ? (
+                <div className="bg-white rounded-xl border border-slate-200 p-5 space-y-4">
+                  <div className="flex items-start gap-3">
+                    <div className="w-10 h-10 rounded-full bg-emerald-50 text-emerald-600 flex items-center justify-center shrink-0">
+                      <CheckCircle2 className="w-5 h-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-emerald-700">Pending Confirmation</p>
+                      <h3 className="text-base font-bold text-slate-900 font-mono tabular-nums mt-0.5">
+                        {placedOrder.referenceNumber}
+                      </h3>
+                      <p className="text-xs text-slate-600 mt-1 leading-relaxed">
+                        Your order has been received. You can track live confirmation, payment, and delivery status updates in your Orders page.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="border-t border-slate-100 pt-3 space-y-1.5 text-xs">
+                    <div className="flex items-center justify-between text-slate-600">
+                      <span>Items</span>
+                      <span className="font-semibold text-slate-900 tabular-nums">{placedOrder.items.length}</span>
+                    </div>
+                    <div className="flex items-center justify-between text-slate-600">
+                      <span>Delivery / Pickup</span>
+                      <span className="font-semibold text-slate-900 truncate max-w-[200px]">{placedOrder.jobsiteAddress}</span>
+                    </div>
+                    <div className="flex items-center justify-between text-slate-900 pt-1.5 border-t border-slate-100">
+                      <span className="font-bold">Order Total</span>
+                      <span className="font-black text-base tabular-nums">₵{placedOrder.estimatedTotal.toFixed(2)}</span>
+                    </div>
+                  </div>
+
+                  <div className="space-y-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsCartOpen(false);
+                        navigateTo('my-quotes');
+                      }}
+                      className="w-full py-2.5 px-4 bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs rounded-lg flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                    >
+                      <span>View My Orders & Track Status</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setIsCartOpen(false)}
+                      className="w-full py-2 px-4 bg-slate-100 hover:bg-slate-200 text-slate-800 font-semibold text-xs rounded-lg transition-colors cursor-pointer"
+                    >
+                      Continue Shopping
+                    </button>
+                  </div>
+                </div>
+              ) : !isCheckout ? (
                 <>
                   {quoteItems.length === 0 ? (
                     <div className="flex flex-col items-center justify-center h-full text-center space-y-4">
@@ -263,7 +351,31 @@ export const CartDrawer: React.FC = () => {
                         autoComplete="tel"
                         value={phone}
                         onChange={(e) => setPhone(e.target.value)}
-                        placeholder="024 123 4567"
+                        placeholder="059 177 7898"
+                        className="w-full text-xs bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500 shadow-2xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-slate-800 mb-0.5" htmlFor="drawer-address">Delivery Address / Pickup Depot</label>
+                      <input
+                        id="drawer-address"
+                        name="street-address"
+                        type="text"
+                        autoComplete="street-address"
+                        value={jobsiteAddress}
+                        onChange={(e) => setJobsiteAddress(e.target.value)}
+                        placeholder="e.g. Spintex Rd, Accra or Timber Market Pickup"
+                        className="w-full text-xs bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500 shadow-2xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-slate-800 mb-0.5" htmlFor="drawer-notes">Order Notes (Optional)</label>
+                      <textarea
+                        id="drawer-notes"
+                        rows={2}
+                        value={specialInstructions}
+                        onChange={(e) => setSpecialInstructions(e.target.value)}
+                        placeholder="Delivery time, payment preference, or extra details..."
                         className="w-full text-xs bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500 shadow-2xs"
                       />
                     </div>
@@ -271,7 +383,7 @@ export const CartDrawer: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => setIsCheckout(false)}
-                    className="text-xs font-bold text-slate-600 hover:text-slate-900 flex items-center gap-1 mt-1.5 py-0.5"
+                    className="text-xs font-bold text-slate-600 hover:text-slate-900 flex items-center gap-1 mt-1.5 py-0.5 cursor-pointer"
                   >
                     &larr; Back to Cart
                   </button>
@@ -280,20 +392,20 @@ export const CartDrawer: React.FC = () => {
             </div>
 
             {/* Footer */}
-            {quoteItems.length > 0 && (
+            {!placedOrder && quoteItems.length > 0 && (
               <div className="p-3 bg-white border-t border-slate-200 shadow-[0_-4px_6px_-1px_rgba(0,0,0,0.05)]">
                 <div className="flex items-center justify-between mb-2.5">
                   <span className="text-xs font-bold text-slate-600">Estimated Total:</span>
-                  <span className="text-base font-extrabold text-slate-900">₵{estimatedTotal.toFixed(2)}</span>
+                  <span className="text-base font-extrabold text-slate-900 tabular-nums">₵{estimatedTotal.toFixed(2)}</span>
                 </div>
                 
                 {!isCheckout ? (
                   <button
                     id="drawer-proceed-to-details-btn"
                     onClick={() => setIsCheckout(true)}
-                    className="w-full py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs rounded-lg flex items-center justify-center transition-colors"
+                    className="w-full py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs rounded-lg flex items-center justify-center transition-colors cursor-pointer"
                   >
-                    Proceed to Details
+                    Proceed to Checkout
                   </button>
                 ) : (
                   <button
@@ -302,19 +414,19 @@ export const CartDrawer: React.FC = () => {
                     type="submit"
                     disabled={isSubmitting}
                     aria-busy={isSubmitting}
-                    className={`w-full py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs rounded-lg flex items-center justify-center gap-1.5 transition-colors ${
+                    className={`w-full py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs rounded-lg flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
                       isSubmitting ? 'pointer-events-none opacity-80' : ''
                     }`}
                   >
                     {isSubmitting ? (
                       <>
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        <span>Submitting Request...</span>
+                        <span>Placing Order...</span>
                       </>
                     ) : (
                       <>
                         <Send className="w-3.5 h-3.5" />
-                        <span>Submit Request</span>
+                        <span>Place Order</span>
                       </>
                     )}
                   </button>

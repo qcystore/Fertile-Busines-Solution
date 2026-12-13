@@ -14,10 +14,27 @@ EXCEPTION
 END $$;
 
 DO $$ BEGIN
-    CREATE TYPE quote_status AS ENUM ('pending_review', 'engineer_assigned', 'quote_ready', 'approved', 'dispatched', 'cancelled');
+    CREATE TYPE quote_status AS ENUM (
+        'pending_review',
+        'confirmed',
+        'engineer_assigned',
+        'quote_ready',
+        'paid',
+        'processing',
+        'approved',
+        'dispatched',
+        'delivered',
+        'cancelled'
+    );
 EXCEPTION
     WHEN duplicate_object THEN null;
 END $$;
+
+-- Migration helpers if quote_status enum already exists:
+-- ALTER TYPE quote_status ADD VALUE IF NOT EXISTS 'confirmed';
+-- ALTER TYPE quote_status ADD VALUE IF NOT EXISTS 'paid';
+-- ALTER TYPE quote_status ADD VALUE IF NOT EXISTS 'processing';
+-- ALTER TYPE quote_status ADD VALUE IF NOT EXISTS 'delivered';
 
 DO $$ BEGIN
     CREATE TYPE user_mode AS ENUM ('retail', 'wholesale');
