@@ -7,5 +7,4 @@ export * from './MyQuotesPage';
 export * from './DepotContactPage';
 export * from './AuthPage';
 export * from './LoginPage';
-export * from './AdminPage';
 export * from './NotFoundPage';
