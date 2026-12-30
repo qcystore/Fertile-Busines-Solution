@@ -281,7 +281,7 @@ export const QuoteProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       return updated;
     });
 
-    showToast(`Batch added ${items.length} items to your RFQ List`, 'success');
+    showToast(`Batch added ${items.length} items to your quote list`, 'success');
   };
 
   const updateQuantity = (productId: string, quantity: number) => {

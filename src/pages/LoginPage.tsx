@@ -190,7 +190,7 @@ export const LoginPage: React.FC = () => {
           </h1>
           <p className="text-[11px] text-slate-500 leading-normal">
             {mode === 'signin'
-              ? 'Access Ghana trade pricing, real-time proforma RFQs, and wholesale dispatch.'
+              ? 'Access Ghana trade pricing, instant quotes, and wholesale dispatch.'
               : (role === 'contractor' 
                   ? 'Register for commercial contractor rates, VAT-compliant invoices, and credit.' 
                   : 'Register as a standard retail buyer for fast checkout and quote generation.')}
