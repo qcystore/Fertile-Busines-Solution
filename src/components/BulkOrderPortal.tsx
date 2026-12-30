@@ -148,7 +148,7 @@ export const BulkOrderPortal: React.FC = () => {
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-3 pb-3 border-b border-slate-200">
         <div className="space-y-1">
           <div className="text-[11px] uppercase tracking-wider font-bold text-amber-600">
-            Rapid Procurement &bull; Tier Code: {wholesaleCompany.accountNo}
+            Bulk Ordering &bull; Tier Code: {wholesaleCompany.accountNo}
           </div>
           <h1 className="text-xl sm:text-2xl md:text-3xl font-black text-slate-900 tracking-tight">
             Rapid Bulk Order & SKU Matrix Portal
@@ -486,12 +486,12 @@ export const BulkOrderPortal: React.FC = () => {
             {isTransferring ? (
               <>
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                <span>Transferring to RFQ Sheet...</span>
+                <span>Adding to cart...</span>
               </>
             ) : (
               <>
                 <Send className="w-3.5 h-3.5" />
-                <span>Transfer {activeBulkItems.length} Items to RFQ Sheet</span>
+                <span>Add {activeBulkItems.length} Items to Cart</span>
                 <ArrowRight className="w-3.5 h-3.5" />
               </>
             )}

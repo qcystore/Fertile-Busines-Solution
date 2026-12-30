@@ -5,6 +5,7 @@ import { Plus, Check, Shield, FileText, Info, Building2, ChevronRight, PackageCh
 import { motion } from 'motion/react';
 import { ProductImage, getPrimaryCachedImageUrl } from './ProductImage';
 import { preloadImageUrl } from '../lib/imageCache';
+import { orderOnWhatsAppUrl } from '../lib/orderWhatsApp';
 
 interface ProductCardProps {
   product: Product;
@@ -183,12 +184,22 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, index = 0 }) 
                 ) : (
                   <motion.div initial={{ scale: 0.5 }} animate={{ scale: 1 }} className="flex items-center gap-1">
                     <Plus className="w-3 h-3 sm:w-3.5 sm:h-3.5 stroke-[3]" />
-                    <span className="whitespace-nowrap">Add to Quote</span>
+                    <span className="whitespace-nowrap">Add to Cart</span>
                   </motion.div>
                 )}
               </motion.button>
             )}
           </motion.div>
+
+          <a
+            href={orderOnWhatsAppUrl(product)}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={(e) => e.stopPropagation()}
+            className="mt-1.5 w-full block text-center text-[10px] sm:text-xs font-bold text-emerald-700 hover:underline"
+          >
+            Order on WhatsApp
+          </a>
 
         </div>
       </div>

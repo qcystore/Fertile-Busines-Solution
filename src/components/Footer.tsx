@@ -38,7 +38,7 @@ export const Footer: React.FC = () => {
 
           {/* Quick Links */}
           <div className="space-y-3">
-            <h4 className="font-bold text-white uppercase tracking-wider text-xs">RFQ Navigation</h4>
+            <h4 className="font-bold text-white uppercase tracking-wider text-xs">Shop</h4>
             <ul className="space-y-2 text-slate-400">
               <li>
                 <button 
@@ -138,10 +138,10 @@ export const Footer: React.FC = () => {
         {/* Bottom Bar */}
         <div className="mt-12 pt-6 border-t border-slate-800/80 flex flex-col sm:flex-row items-center justify-between gap-4 text-[11px] text-slate-500">
           <div>
-            &copy; {new Date().getFullYear()} Fertile Business Solutions Ltd. All rights reserved. 100% Commercial Request for Quote (RFQ) Catalog.
+            &copy; {new Date().getFullYear()} Fertile Business Solutions Ltd. All rights reserved. Bulk and trade buyers welcome.
           </div>
           <div className="flex items-center space-x-4">
-            <span>No Direct Card Processing &bull; Commercial Proforma & Net Terms Only</span>
+            <span>Pay by MoMo, Bank Transfer or Cash on Delivery</span>
           </div>
         </div>
 

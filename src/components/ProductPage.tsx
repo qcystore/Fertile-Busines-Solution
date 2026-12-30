@@ -3,6 +3,7 @@ import { useQuote } from '../context/QuoteContext';
 import { Product } from '../types';
 import { ProductImage, getPrimaryCachedImageUrl } from './ProductImage';
 import { preloadImageUrl } from '../lib/imageCache';
+import { orderOnWhatsAppUrl } from '../lib/orderWhatsApp';
 import { 
   ArrowLeft, 
   ShieldCheck, 
@@ -390,7 +391,7 @@ export const ProductPage: React.FC = () => {
                 <div className="flex items-baseline justify-between">
                   <div>
                     <span className="text-xs font-bold text-slate-500 uppercase tracking-wide block">
-                      Standard Retail Price (RFQ)
+                      Price
                     </span>
                     <div className="text-3xl sm:text-4xl font-black text-slate-900 mt-1">
                       ₵{product.retailPrice.toLocaleString('en-US', { minimumFractionDigits: 2 })}
@@ -568,7 +569,7 @@ export const ProductPage: React.FC = () => {
 
               {/* Line Total Calculation */}
               <div className="flex items-center justify-between text-xs py-2 px-3 bg-slate-100/80 rounded-lg">
-                <span className="text-slate-600 font-semibold">Estimated Line Total (RFQ):</span>
+                <span className="text-slate-600 font-semibold">Line Total:</span>
                 <span className="text-base font-black text-slate-900">
                   ₵{lineTotal.toLocaleString('en-US', { minimumFractionDigits: 2 })}
                 </span>
@@ -604,19 +605,28 @@ export const ProductPage: React.FC = () => {
                 {justAdded ? (
                   <>
                     <Check className="w-4 h-4" />
-                    <span>Added to RFQ Quote List!</span>
+                    <span>Added to Cart!</span>
                   </>
                 ) : (
                   <>
                     <Plus className="w-4 h-4 stroke-[2.5]" />
-                    <span>Add to Quotation List (RFQ)</span>
+                    <span>Add to Cart</span>
                   </>
                 )}
               </button>
 
+              <a
+                href={orderOnWhatsAppUrl(product!)}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="w-full py-2.5 px-4 rounded-lg font-bold text-xs sm:text-sm flex items-center justify-center gap-2 border border-emerald-600 text-emerald-700 hover:bg-emerald-50 transition-colors"
+              >
+                Order on WhatsApp
+              </a>
+
               <div className="text-center pt-0.5">
                 <span className="text-[11px] text-slate-500 font-medium">
-                  Direct official proforma generated &bull; Stamped with company TIN &bull; Pick up at Timber Market or Mamprobi
+                  Pay by MoMo, bank transfer or cash on delivery &bull; Pick up at Timber Market or Mamprobi
                 </span>
               </div>
 

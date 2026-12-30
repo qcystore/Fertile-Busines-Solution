@@ -172,7 +172,7 @@ export const ProductCatalog: React.FC = () => {
                   </span>
                   <span className="flex items-center gap-1.5">
                     <CheckCircle2 className="w-4 h-4 text-amber-400 shrink-0" />
-                    <span>Instant Proforma RFQs</span>
+                    <span>Get a bulk price</span>
                   </span>
                   <span className="flex items-center gap-1.5">
                     <CheckCircle2 className="w-4 h-4 text-amber-400 shrink-0" />
@@ -216,7 +216,7 @@ export const ProductCatalog: React.FC = () => {
                     <span>Commercial Trade Desk</span>
                   </div>
                   <p className="text-xs text-slate-600 leading-relaxed">
-                    Submit bulk material lists for custom pricing or sign in to access your company's negotiated procurement terms.
+                    Submit bulk material lists for custom pricing or sign in to access your company's negotiated trade terms.
                   </p>
                   <button
                     onClick={() => setCurrentView('wholesale-apply')}
