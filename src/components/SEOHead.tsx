@@ -27,7 +27,7 @@ export const SEOHead: React.FC<SEOHeadProps> = ({
 
   // Dynamic Title & Description
   let pageTitle = 'Fertile | Commercial Hardware & Power Tools Supplier';
-  let pageDescription = 'Commercial hardware and heavy-duty power tools supplier with dedicated Request for Quote (RFQ) catalog and wholesale bulk portal in Accra, Ghana.';
+  let pageDescription = 'Commercial hardware and heavy-duty power tools supplier with dedicated bulk ordering portal for wholesale buyers in Accra, Ghana.';
 
   if (activeProduct) {
     pageTitle = `${activeProduct.name} - ${activeProduct.sku} | Fertile`;
@@ -35,7 +35,7 @@ export const SEOHead: React.FC<SEOHeadProps> = ({
   } else if (currentView === 'all-products') {
     const catText = selectedCategory && selectedCategory !== 'All Categories' ? selectedCategory : 'All Industrial Tools';
     pageTitle = `${catText} - Hardware & Equipment Catalog | Fertile`;
-    pageDescription = `Browse high-performance ${catText.toLowerCase()} from top industrial brands. Instant RFQ quotation and tiered bulk pricing available.`;
+    pageDescription = `Browse high-performance ${catText.toLowerCase()} from top industrial brands. Tiered bulk pricing available.`;
   } else if (currentView === 'bulk-portal') {
     pageTitle = 'Wholesale Bulk Order Portal | Fertile B2B';
     pageDescription = 'High-speed wholesale matrix ordering system for verified building contractors and industrial trade accounts.';
@@ -243,10 +243,10 @@ export const SEOHead: React.FC<SEOHeadProps> = ({
           },
           {
             '@type': 'Question',
-            name: 'How does the Request for Quote (RFQ) process work?',
+            name: 'How does ordering work?',
             acceptedAnswer: {
               '@type': 'Answer',
-              text: 'Select your tools, customize quantities and delivery requirements in your Cart RFQ, and submit. Our commercial sales engineers return official formal quotations with payment and warranty certificates within 2 business hours.',
+              text: 'Select your tools, customize quantities and delivery requirements in your Cart, and submit. Our commercial sales engineers return official formal quotations with payment and warranty certificates within 2 business hours.',
             },
           },
         ],

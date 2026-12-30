@@ -85,7 +85,7 @@ export const MyQuotesDashboard: React.FC = () => {
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-6 pb-6 border-b border-slate-200">
         <div className="space-y-1.5">
           <div className="text-amber-700 text-xs font-bold uppercase tracking-wider">
-            {userMode === 'wholesale' ? 'Wholesale Partner Orders & RFQs' : 'Customer Order Tracking'}
+            {userMode === 'wholesale' ? 'Wholesale Partner Orders' : 'Customer Order Tracking'}
           </div>
           <h1 className="text-2xl sm:text-4xl font-black text-slate-900 tracking-tight">
             My Orders & Quotes

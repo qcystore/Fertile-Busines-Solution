@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useQuote } from '../context/QuoteContext';
+import { orderOnWhatsAppUrl } from '../lib/orderWhatsApp';
 import { ProductImage } from './ProductImage';
 import { 
   X, 
@@ -160,7 +161,7 @@ export const ProductDetailModal: React.FC = () => {
                       : 'border-transparent text-slate-500'
                   }`}
                 >
-                  Pricing & RFQ
+                  Pricing
                 </button>
                 <button
                   onClick={() => setActiveTab('specs')}
@@ -261,7 +262,7 @@ export const ProductDetailModal: React.FC = () => {
                   <div className="flex items-center justify-between">
                     <div>
                       <label className="text-xs font-bold text-slate-800 block">
-                        Specify RFQ Quantity:
+                        Quantity:
                       </label>
                       {userMode === 'wholesale' && (
                         <span className="text-[10px] text-slate-500">
@@ -295,7 +296,7 @@ export const ProductDetailModal: React.FC = () => {
 
                   {/* Calculated Subtotal */}
                   <div className="pt-2 border-t border-slate-200 flex items-center justify-between text-xs">
-                    <span className="text-slate-600 font-medium">Estimated Item RFQ Subtotal:</span>
+                    <span className="text-slate-600 font-medium">Subtotal:</span>
                     <span className="font-black text-slate-900 text-base">
                       ₵{estimatedLineTotal.toFixed(2)}
                     </span>
@@ -306,8 +307,17 @@ export const ProductDetailModal: React.FC = () => {
                     className="w-full py-3 bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs rounded-xl flex items-center justify-center space-x-2 shadow-md transition-all cursor-pointer"
                   >
                     <ClipboardList className="w-4 h-4 stroke-[2.5]" />
-                    <span>Add {quantity} Units to Active Quote List</span>
+                    <span>Add {quantity} Units to Cart</span>
                   </button>
+
+                  <a
+                    href={orderOnWhatsAppUrl(selectedProduct)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="mt-2 w-full py-2.5 rounded-xl font-bold text-xs flex items-center justify-center border border-emerald-600 text-emerald-700 hover:bg-emerald-50 transition-colors"
+                  >
+                    Order on WhatsApp
+                  </a>
                 </div>
 
               </div>

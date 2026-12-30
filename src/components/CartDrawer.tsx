@@ -351,12 +351,11 @@ export const CartDrawer: React.FC = () => {
                       />
                     </div>
                     <div>
-                      <label className="block text-xs font-bold text-slate-800 mb-0.5" htmlFor="drawer-email">Email</label>
+                      <label className="block text-xs font-bold text-slate-800 mb-0.5" htmlFor="drawer-email">Email (optional)</label>
                       <input
                         id="drawer-email"
                         name="email"
                         type="email"
-                        required
                         autoComplete="email"
                         value={email}
                         onChange={(e) => setEmail(e.target.value)}
@@ -470,6 +469,10 @@ export const CartDrawer: React.FC = () => {
                     Proceed to Checkout
                   </button>
                 ) : (
+                  <div className="space-y-2">
+                  <p className="text-[11px] text-slate-600 leading-snug">
+                    Payment: MoMo, bank transfer or cash on delivery. Our team confirms the delivery fee before dispatch. Email is optional; phone number is required.
+                  </p>
                   <button
                     id="drawer-submit-quote-btn"
                     form="drawer-checkout-form"
@@ -492,6 +495,7 @@ export const CartDrawer: React.FC = () => {
                       </>
                     )}
                   </button>
+                  </div>
                 )}
               </div>
             )}
