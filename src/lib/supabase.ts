@@ -285,7 +285,9 @@ export async function getPaginatedProducts(options?: {
       if (options?.search && options.search.trim()) {
         const s = options.search.trim().replace(/[,()]/g, ' ').trim();
         if (s) {
-          orGroups.push(`name.ilike.%${s}%,sku.ilike.%${s}%,brand.ilike.%${s}%`);
+          // Also match on a shortened stem so small typos still find items (e.g. 'Griner' -> 'Grin' matches 'Grinder').
+          const stem = s.length >= 6 ? s.slice(0, s.length - 2) : s;
+          orGroups.push(`name.ilike.%${s}%,name.ilike.%${stem}%,sku.ilike.%${s}%,brand.ilike.%${s}%`);
         }
       }
 

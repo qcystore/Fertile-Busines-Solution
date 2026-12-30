@@ -50,7 +50,7 @@ export const SEOHead: React.FC<SEOHeadProps> = ({
     pageDescription = 'Visit Fertile commercial depots in Timber Market and Mamprobi, Accra. Direct contractor sales and trade collections.';
   } else if (currentView === 'auth') {
     pageTitle = 'Sign In / Register Buyer Account | Fertile';
-    pageDescription = 'Access commercial pricing, instant proforma quotes, and priority order dispatch.';
+    pageDescription = 'Access trade pricing, instant quotes, and priority order dispatch.';
   }
 
   if (title) pageTitle = title;

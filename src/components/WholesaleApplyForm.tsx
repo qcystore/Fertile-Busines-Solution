@@ -302,7 +302,7 @@ export const WholesaleApplyForm: React.FC = () => {
             <div className="border-b border-slate-200 pb-2">
               <h2 className="text-sm sm:text-base font-black text-slate-900 uppercase tracking-wide flex items-center gap-1.5">
                 <span className="text-amber-600">02.</span>
-                <span>Procurement & Contact Officer</span>
+                <span>Contact Officer</span>
               </h2>
             </div>
 
@@ -420,7 +420,7 @@ export const WholesaleApplyForm: React.FC = () => {
                 >
                   <option value="Net 30 Days Trade Credit (₵50,000 Limit)">Net 30 Days Trade Credit</option>
                   <option value="Net 15 Days Trade Credit">Net 15 Days Trade Credit</option>
-                  <option value="Cash on Delivery / Proforma Invoice">Cash on Delivery / Proforma</option>
+                  <option value="Cash on Delivery / Proforma Invoice">Cash on Delivery / Invoice</option>
                   <option value="Letter of Credit / Bank Guarantee">Letter of Credit (LC) / Bank Guarantee</option>
                 </select>
               </div>
